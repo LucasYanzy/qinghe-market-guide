@@ -45,7 +45,7 @@ test("JSON restores all record types; registers paginate, search and export ever
 }) => {
   await actual(page);
   await page
-    .getByRole("button", { name: "Import & export", exact: true })
+    .getByRole("link", { name: "Import & export", exact: true })
     .click();
   const data = fixture();
   await page.getByLabel("Import file", { exact: true }).setInputFiles({
@@ -74,10 +74,13 @@ test("JSON restores all record types; registers paginate, search and export ever
   expect(JSON.parse(await fs.readFile((await b.path())!, "utf8")).data).toEqual(
     data,
   );
-  await page.getByRole("button", { name: "Market log", exact: true }).click();
+  await page.getByRole("link", { name: "Market log", exact: true }).click();
   await expect(page.locator(".records-card tbody tr")).toHaveCount(25);
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await expect(page.locator(".records-card tbody tr")).toHaveCount(6);
+  await expect(
+    page.getByRole("heading", { name: "Market-day register" }),
+  ).toBeFocused();
   const csv = page.waitForEvent("download");
   await page.getByRole("button", { name: "Filtered CSV", exact: true }).click();
   const c = await csv;
@@ -94,11 +97,11 @@ test("JSON restores all record types; registers paginate, search and export ever
   expect(
     parseCSV(await fs.readFile((await f.path())!, "utf8")).rows[0].session,
   ).toBe("Fixture session 30");
-  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await page.getByRole("link", { name: "Overview", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Market performance & data quality" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Inventory", exact: true }).click();
+  await page.getByRole("link", { name: "Inventory", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Where the stock went" }),
   ).toBeVisible();
@@ -111,7 +114,7 @@ test("whole-workbook import is atomic and reports all invalid rows; TSV quotes i
 }) => {
   await actual(page);
   await page
-    .getByRole("button", { name: "Import & export", exact: true })
+    .getByRole("link", { name: "Import & export", exact: true })
     .click();
   const book = await buildWorkbook(fixture(), false);
   const file = Buffer.from(await book.xlsx.writeBuffer());
@@ -125,6 +128,14 @@ test("whole-workbook import is atomic and reports all invalid rows; TSV quotes i
     .getByRole("button", { name: "Validate all record sheets" })
     .click();
   await expect(page.getByText("35 to add", { exact: true })).toBeVisible();
+  const review = page.getByRole("region", { name: "New records", exact: true });
+  await expect(review.getByText(/Fixture session 0$/)).toBeVisible();
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(review.getByText(/Fixture session 8$/)).toBeVisible();
+  await page.getByRole("radio", { name: "Inventory 2" }).check();
+  await expect(review.locator("tbody tr")).toHaveCount(2);
+  await page.getByRole("radio", { name: "Supplier quotes 2" }).check();
+  await expect(review.getByText("Fixture supplier 1")).toBeVisible();
   await page
     .getByRole("button", { name: "Confirm import", exact: true })
     .click();
@@ -140,6 +151,24 @@ test("whole-workbook import is atomic and reports all invalid rows; TSV quotes i
   await expect(
     page.getByText("35 duplicates to skip", { exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByText("All rows match existing records."),
+  ).toBeVisible();
+  await page.getByLabel("Excel workbook contents").selectOption("records");
+  const exported = page.waitForEvent("download");
+  await page.getByRole("button", { name: /^Excel workbook/ }).click();
+  const recordsOnly = await exported;
+  expect(recordsOnly.suggestedFilename()).toContain("data-only");
+  const ExcelJS = (await import("exceljs")).default;
+  const downloadedBook = new ExcelJS.Workbook();
+  await downloadedBook.xlsx.readFile((await recordsOnly.path())!);
+  expect(downloadedBook.worksheets.map((sheet) => sheet.name)).toEqual([
+    "Read me",
+    "Market days",
+    "Inventory",
+    "Supplier quotes",
+  ]);
+  expect(downloadedBook.getWorksheet("Market days")?.rowCount).toBe(32);
   const bad =
     "date,market,cash_usd,credit_usd,snap_usd,market_bucks_usd,wic_usd,other_usd\n2026-02-30,A,10,0,0,0,0,0\n2026-11-01,B,no,0,0,0,0,0";
   await page.getByLabel("Import file", { exact: true }).setInputFiles({
@@ -178,7 +207,7 @@ test("whole-workbook import is atomic and reports all invalid rows; TSV quotes i
     .getByRole("button", { name: "Confirm import", exact: true })
     .click();
   await expect(page.getByRole("status")).toContainText("1 added");
-  await page.getByRole("button", { name: "Procurement", exact: true }).click();
+  await page.getByRole("link", { name: "Procurement", exact: true }).click();
   await page
     .getByLabel("Quote comparison group")
     .selectOption({ label: "Apples / lb / Grade A" });
@@ -192,7 +221,7 @@ test("procurement quote CRUD, minimum-order arithmetic, scenario restore and mob
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await actual(page);
-  await page.getByRole("button", { name: "Procurement", exact: true }).click();
+  await page.getByRole("link", { name: "Procurement", exact: true }).click();
   await page.getByRole("button", { name: "Add quote", exact: true }).click();
   const form = page.locator(".quote-editor");
   for (const [name, value] of Object.entries({
@@ -243,7 +272,7 @@ test("procurement quote CRUD, minimum-order arithmetic, scenario restore and mob
     .click();
   await page.reload();
   await page.getByRole("button", { name: "My records", exact: true }).click();
-  await page.getByRole("button", { name: "Procurement", exact: true }).click();
+  await page.getByRole("link", { name: "Procurement", exact: true }).click();
   await expect(page.getByLabel("Base demand", { exact: true })).toHaveValue(
     "50",
   );

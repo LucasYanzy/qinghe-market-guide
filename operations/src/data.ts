@@ -17,6 +17,7 @@ import {
   totalCosts,
 } from "../shared/domain.ts";
 import { performance } from "../shared/analytics.ts";
+import type { CellValue } from "exceljs";
 export function today() {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/New_York",
@@ -145,7 +146,9 @@ export function exampleData(): Dataset {
 export type RawTable = {
   headers: string[];
   rows: Record<string, string>[];
+  headerRow?: number;
   rowNumbers?: number[];
+  cellIssues?: Map<number, { header: string; message: string }[]>;
 };
 export const MAX_FILE = 8 * 1024 * 1024;
 export function checkFile(file: File) {
@@ -249,49 +252,94 @@ export async function readWorkbook(
     throw new Error(
       "Example workbooks cannot be imported into actual records.",
     );
-  const str = (v: any): string => {
+  const str = (v: CellValue, percentage = false): string => {
     if (v == null) return "";
     if (v instanceof Date) return v.toISOString().slice(0, 10);
+    if (typeof v === "number" && percentage)
+      return `${Number((v * 100).toPrecision(15))}%`;
     if (typeof v === "object") {
       if ("formula" in v || "sharedFormula" in v) {
         if (v.result == null)
           throw new Error(
             "Formula cells need saved calculated values. Recalculate and save in Excel first.",
           );
-        return str(v.result);
+        return str(v.result, percentage);
       }
-      if ("richText" in v) return v.richText.map((r: any) => r.text).join("");
+      if ("richText" in v) return v.richText.map((r) => r.text).join("");
       if ("text" in v) return v.text;
       if ("error" in v) throw new Error(`Spreadsheet error: ${v.error}`);
       return "";
     }
     return String(v);
   };
-  const tables: Record<string, RawTable> = {};
+  const tables: Record<string, RawTable> = Object.create(null);
   for (const sheet of book.worksheets) {
     if (!sheet.rowCount || sheet.name === "Read me") continue;
-    // Read only real header cells; formatting far to the right is not data.
-    const indexed: { n: number; h: string }[] = [];
-    sheet.getRow(1).eachCell((cell, n) => {
-      const h = str(cell.value).trim();
-      if (h) indexed.push({ n, h });
-    });
-    const headers = indexed.map((c) => c.h);
-    if (!headers.length || new Set(headers).size !== headers.length) continue;
+    let heading:
+      | {
+          row: number;
+          columns: { n: number; h: string }[];
+          headers: string[];
+        }
+      | undefined;
+    // Prefer an identifiable record header over title and instruction rows.
+    for (let row = 1; row <= Math.min(sheet.rowCount, 25); row++) {
+      const columns: { n: number; h: string }[] = [];
+      sheet.getRow(row).eachCell((cell, n) => {
+        if (cell.isMerged && cell.master.address !== cell.address) return;
+        try {
+          const h = str(cell.value).trim();
+          if (h) columns.push({ n, h });
+        } catch {
+          // A cell must have a readable label to be mapped.
+        }
+      });
+      const headers = columns.map((c) => c.h);
+      if (!headers.length || new Set(headers).size !== headers.length) continue;
+      const candidate = { row, columns, headers };
+      if (detectKind({ headers })) {
+        heading = candidate;
+        break;
+      }
+      if (!heading || (heading.headers.length === 1 && headers.length > 1))
+        heading = candidate;
+    }
+    if (!heading) continue;
+    const { headers, columns, row: headerRow } = heading;
+    const cellIssues: NonNullable<RawTable["cellIssues"]> = new Map();
     const rows: RawTable["rows"] = [],
       rowNumbers: number[] = [];
     sheet.eachRow((r, n) => {
-      if (n === 1) return;
-      const values = indexed.map((c) => str(r.getCell(c.n).value));
+      if (n <= headerRow) return;
+      const values = columns.map(({ n: column, h }) => {
+        const cell = r.getCell(column);
+        try {
+          const percentage = /%/.test(
+            (cell.numFmt || "").replace(/"[^"]*"|\\./g, ""),
+          );
+          return str(cell.value, percentage);
+        } catch (e) {
+          const issue = {
+            header: h,
+            message: `${cell.address} · ${(e as Error).message}`,
+          };
+          const rowIssues = cellIssues.get(n);
+          if (rowIssues) rowIssues.push(issue);
+          else cellIssues.set(n, [issue]);
+          return "⚠";
+        }
+      });
       if (values.some((x) => x.trim())) {
         rows.push(Object.fromEntries(headers.map((h, i) => [h, values[i]])));
         rowNumbers.push(n);
       }
     });
-    tables[sheet.name] = { headers, rows, rowNumbers };
+    tables[sheet.name] = { headers, rows, headerRow, rowNumbers, cellIssues };
   }
   if (!Object.keys(tables).length)
-    throw new Error("No sheet with unique column names in row 1 was found");
+    throw new Error(
+      "No sheet with readable column names in the first 25 rows was found",
+    );
   return tables;
 }
 export const sessionColumns = [
@@ -356,7 +404,8 @@ const aliases: Record<string, string[]> = {
   credit_usd: ["credit", "card", "credit card", "银行卡"],
   snap_usd: ["snap", "ebt", "snap sales"],
   market_bucks_usd: ["market bucks", "market_bucks"],
-  wic_usd: ["wic"],
+  wic_usd: ["wic", "wic/fmnp"],
+  other_usd: ["other payments", "其他支付"],
   source_ref: ["source", "来源"],
   notes: ["备注"],
   product: ["商品", "产品"],
@@ -375,7 +424,13 @@ const aliases: Record<string, string[]> = {
   minimum_order_usd: ["最低订单金额"],
   delivery_usd: ["配送费"],
   handling_usd: ["每包处理费"],
-  yield_pct: ["可用率"],
+  yield_pct: [
+    "yield %",
+    "usable yield",
+    "usable yield (%)",
+    "可用率",
+    "可用率（%）",
+  ],
   lead_days: ["提前天数"],
   cost_produce_usd: ["采购耗用成本"],
   cost_labor_usd: ["人工成本"],
@@ -390,19 +445,28 @@ const normalized = (s: string) =>
     .toLowerCase()
     .replace(/[ _-]+/g, "");
 export function guessMapping(headers: string[], columns: string[]) {
+  const normalizedHeaders = new Map<string, string>();
+  for (const header of headers)
+    if (!normalizedHeaders.has(normalized(header)))
+      normalizedHeaders.set(normalized(header), header);
   return Object.fromEntries(
     columns.map((c) => [
       c,
-      headers.find((h) =>
-        [c, ...(aliases[c] ?? [])].some((a) => normalized(a) === normalized(h)),
-      ) ?? "",
+      (headers.includes(c) ? c : normalizedHeaders.get(normalized(c))) ??
+        aliases[c]
+          ?.map((a) => normalizedHeaders.get(normalized(a)))
+          .find(Boolean) ??
+        "",
     ]),
   );
 }
-export function detectKind(table: RawTable): RecordKind | null {
-  if (guessMapping(table.headers, quoteColumns).supplier) return "quotes";
+export function detectKind(
+  table: Pick<RawTable, "headers">,
+): RecordKind | null {
+  const q = guessMapping(table.headers, quoteColumns);
+  if (q.date && q.supplier && q.product) return "quotes";
   const m = guessMapping(table.headers, inventoryColumns);
-  if (m.product && m.received) return "inventory";
+  if (m.date && m.market && m.product && m.received) return "inventory";
   const s = guessMapping(table.headers, sessionColumns);
   if (s.date && s.market && tenderKeys.some((k) => s[k + "_usd"]))
     return "sessions";
@@ -430,21 +494,45 @@ function numberFrom(v: string, key: string) {
     throw new Error(`${key}: use a nonnegative number`);
   return Number(v.replace(/,/g, ""));
 }
+function importedCents(value: string, field: string, optional = false) {
+  try {
+    return centsFrom(value, optional);
+  } catch (error) {
+    throw new Error(`${field}: ${(error as Error).message}`);
+  }
+}
 export function prepareImport(
   table: RawTable,
   mapping: Record<string, string>,
   kind: RecordKind,
   filename: string,
   zeroMissing: boolean,
+  sheet = filename,
 ): Dataset {
-  if (table.rows.length > 20000)
-    throw new Error("Import at most 20,000 rows per sheet");
+  const limit = { sessions: 20000, inventory: 50000, quotes: 10000 }[kind];
+  if (table.rows.length > limit)
+    throw new Error(
+      `Import at most ${limit.toLocaleString("en-US")} rows per sheet`,
+    );
   const issues: ImportIssue[] = [],
     records: any[] = [];
-  const used = Object.values(mapping).filter(Boolean);
-  if (new Set(used).size !== used.length)
+  const selected = Object.values(mapping).filter(Boolean);
+  const used = new Set(selected);
+  if (used.size !== selected.length)
     throw new Error("Each source column can map to only one field");
   table.rows.forEach((row, i) => {
+    const rowNumber = table.rowNumbers?.[i] ?? i + 2;
+    const cellIssues = table.cellIssues
+      ?.get(rowNumber)
+      ?.filter((issue) => used.has(issue.header));
+    if (cellIssues?.length) {
+      issues.push({
+        sheet,
+        row: rowNumber,
+        message: cellIssues.map((issue) => issue.message).join(" | "),
+      });
+      return;
+    }
     const get = (k: string) => {
       const raw = mapping[k] ? (row[mapping[k]] ?? "") : "";
       let v = k === "notes" ? raw : raw.trim();
@@ -470,12 +558,15 @@ export function prepareImport(
             ...Object.fromEntries(
               ["pack_size", "yield_pct", "lead_days"].map((k) => [
                 k,
-                numberFrom(get(k), k),
+                numberFrom(
+                  k === "yield_pct" ? get(k).replace(/\s*%$/, "") : get(k),
+                  k,
+                ),
               ]),
             ),
             ...Object.fromEntries(
               ["pack_price", "minimum_order", "delivery", "handling"].map(
-                (k) => [k, centsFrom(get(k + "_usd"))],
+                (k) => [k, importedCents(get(k + "_usd"), k + "_usd")],
               ),
             ),
           }),
@@ -508,13 +599,17 @@ export function prepareImport(
                 k,
                 !mapping[k + "_usd"] && zeroMissing
                   ? 0
-                  : centsFrom(get(k + "_usd")),
+                  : importedCents(get(k + "_usd"), k + "_usd"),
               ]),
             ),
             costs: Object.fromEntries(
               costKeys.map((k) => [
                 k,
-                centsFrom(get("cost_" + k + "_usd"), true),
+                importedCents(
+                  get("cost_" + k + "_usd"),
+                  "cost_" + k + "_usd",
+                  true,
+                ),
               ]),
             ),
           }),
@@ -540,8 +635,8 @@ export function prepareImport(
         );
     } catch (e: any) {
       issues.push({
-        sheet: filename,
-        row: table.rowNumbers?.[i] ?? i + 2,
+        sheet,
+        row: rowNumber,
         message:
           e.issues
             ?.map((x: any) => `${x.path.join(".")}: ${x.message}`)
@@ -579,11 +674,17 @@ export function prepareWorkbook(
         kind,
         filename + " / " + name,
         false,
+        name,
       );
       (data[kind] as any[]).push(...d[kind]);
     } catch (e: any) {
       if (e instanceof ImportValidationError) issues.push(...e.issues);
-      else issues.push({ sheet: name, row: 1, message: e.message });
+      else
+        issues.push({
+          sheet: name,
+          row: table.headerRow ?? 1,
+          message: e.message,
+        });
     }
   }
   if (issues.length) throw new ImportValidationError(issues);
@@ -594,12 +695,35 @@ export function prepareWorkbook(
   return { data: datasetSchema.parse(data), sheets, ignored };
 }
 export function download(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob),
-    a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  let url: string | undefined;
+  const a = document.createElement("a");
+  try {
+    url = URL.createObjectURL(blob);
+    a.href = url;
+    a.download = name;
+    a.hidden = true;
+    document.body.append(a);
+    a.click();
+    window.dispatchEvent(
+      new CustomEvent("operations-download", {
+        detail: { name, success: true },
+      }),
+    );
+    return true;
+  } catch {
+    window.dispatchEvent(
+      new CustomEvent("operations-download", {
+        detail: { name, success: false },
+      }),
+    );
+    return false;
+  } finally {
+    a.remove();
+    if (url) {
+      const generated = url;
+      setTimeout(() => URL.revokeObjectURL(generated), 30000);
+    }
+  }
 }
 export function recordValues(kind: RecordKind, s: any): any[] {
   return columnsFor(kind).map((k) =>
@@ -663,12 +787,16 @@ export function exportDelimited(
     `market-${kind}-${demo ? "EXAMPLE" : "records"}-${scope}-${today()}.${ext}`,
   );
 }
+export type WorkbookOptions = {
+  contents?: "report" | "records" | "template";
+  scope?: string;
+};
 export async function buildWorkbook(
   data: Dataset,
   demo: boolean,
-  template = false,
-  scope = "Entire workspace",
+  { contents = "report", scope = "Entire workspace" }: WorkbookOptions = {},
 ) {
+  const template = contents === "template";
   const module = await import("exceljs");
   const ExcelJS = module.default ?? module;
   const book = new ExcelJS.Workbook();
@@ -688,6 +816,10 @@ export async function buildWorkbook(
     [
       "Currency",
       "USD. *_usd columns are dollars. Blank costs and transactions mean unknown; confirmed zero is 0.",
+    ],
+    [
+      "Enter dates and percentages",
+      "Use Excel dates or YYYY-MM-DD text for date columns. Enter 85 or 85% to record an 85% usable yield.",
     ],
     [
       "Record grain",
@@ -734,17 +866,21 @@ export async function buildWorkbook(
     s.views = [{ state: "frozen", ySplit: 1 }];
     s.autoFilter = {
       from: { row: 1, column: 1 },
-      to: { row: 1, column: headers.length },
+      to: { row: rows.length + 1, column: headers.length },
     };
     s.columns.forEach((c, i) => {
+      const header = headers[i];
       c.width =
-        headers[i] === "id"
+        header === "id"
           ? 38
-          : headers[i].includes("source") || headers[i] === "notes"
+          : header.includes("source") || header === "notes"
             ? 48
-            : 24;
+            : header === "date"
+              ? 16
+              : 23;
+      if (header === "date") c.numFmt = "yyyy-mm-dd";
       if (
-        headers[i].includes("_usd") ||
+        header.includes("_usd") ||
         [
           "sales",
           "cohort_sales",
@@ -752,15 +888,29 @@ export async function buildWorkbook(
           "contribution",
           "cancelled_costs",
           "basket",
-        ].includes(headers[i])
+        ].includes(header)
       )
         c.numFmt = '"$"#,##0.00;[Red]("$"#,##0.00)';
-      if (headers[i].includes("share")) c.numFmt = "0.0%";
+      if (header.includes("share")) c.numFmt = "0.0%";
     });
     s.eachRow((row, n) => {
       if (n > 1) {
-        row.alignment = { vertical: "top", wrapText: true };
-        row.height = 34;
+        const wraps = headers.some((_, i) => {
+          const value = row.getCell(i + 1).value;
+          return (
+            typeof value === "string" &&
+            (value.includes("\n") ||
+              value.length > (s.getColumn(i + 1).width ?? 23) - 2)
+          );
+        });
+        row.alignment = { vertical: "middle", wrapText: wraps };
+        if (!wraps) row.height = 20;
+        if (n % 2 === 0)
+          row.fill = {
+            type: "pattern",
+            pattern: "solid",
+            fgColor: { argb: "FFF1F6EF" },
+          };
       }
     });
     s.getRow(1).height = 36;
@@ -773,7 +923,7 @@ export async function buildWorkbook(
     };
     return s;
   };
-  if (!template) {
+  if (contents === "report") {
     const st = summary(data.sessions),
       pf = performance(data.sessions),
       complete = st.held.filter((s) => totalCosts(s) !== null);
@@ -886,22 +1036,31 @@ export async function buildWorkbook(
         quotes: "Supplier quotes",
       }[kind],
       columnsFor(kind),
-      template ? [] : data[kind].map((r) => recordValues(kind, r)),
+      template
+        ? []
+        : data[kind].map((r) => {
+            const values = recordValues(kind, r);
+            if (r.date >= "1900-03-01")
+              values[columnsFor(kind).indexOf("date")] = new Date(
+                `${r.date}T00:00:00Z`,
+              );
+            return values;
+          }),
     );
   return book;
 }
 export async function exportWorkbook(
   data: Dataset,
   demo: boolean,
-  template = false,
-  scope?: string,
+  options: WorkbookOptions = {},
 ) {
-  const book = await buildWorkbook(data, demo, template, scope),
+  const { contents = "report", scope } = options;
+  const book = await buildWorkbook(data, demo, options),
     bytes = await book.xlsx.writeBuffer();
   download(
     new Blob([bytes], {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     }),
-    `market-operations-${template ? "template" : demo ? "EXAMPLE" : "records"}-${scope ? "filtered-" : ""}${today()}.xlsx`,
+    `market-operations-${contents === "template" ? "template" : demo ? "EXAMPLE" : "records"}-${contents === "records" ? "data-only-" : ""}${scope ? "filtered-" : ""}${today()}.xlsx`,
   );
 }

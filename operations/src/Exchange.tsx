@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Upload,
   Download,
@@ -7,6 +7,7 @@ import {
   Database,
   NotebookPen,
   ArrowRight,
+  FileCheck2,
 } from "lucide-react";
 import {
   type Dataset,
@@ -18,6 +19,7 @@ import {
 import {
   type RawTable,
   type ImportIssue,
+  type WorkbookOptions,
   ImportValidationError,
   readWorkbook,
   columnsFor,
@@ -31,7 +33,11 @@ import {
   today,
   checkFile,
 } from "./data";
+import "./exchange.css";
+import type { WriteRecords } from "./recordWrites";
 type T = (a: string, b: string) => string;
+const recordKinds = ["sessions", "inventory", "quotes"] as const;
+const previewPageSize = 8;
 export function Exchange({
   t,
   state,
@@ -41,15 +47,17 @@ export function Exchange({
   exportFile,
   mutate,
   setError,
+  onOpenRecords,
 }: {
   t: T;
   state: Dataset;
   mode: string;
   busy: boolean;
   connected: boolean;
-  exportFile: (template?: boolean) => void;
-  mutate: (a: string, p: any) => Promise<boolean>;
+  exportFile: (options?: WorkbookOptions) => void;
+  mutate: WriteRecords;
   setError: (s: string) => void;
+  onOpenRecords: (kind: RecordKind) => void;
 }) {
   const [tables, setTables] = useState<Record<string, RawTable>>({}),
     [sheet, setSheet] = useState(""),
@@ -57,15 +65,76 @@ export function Exchange({
   const [kind, setKind] = useState<RecordKind>("sessions"),
     [mapping, setMapping] = useState<Record<string, string>>({}),
     [zero, setZero] = useState(false);
-  const [preview, setPreview] = useState<Dataset | null>(null),
-    [stats, setStats] = useState({ added: 0, skipped: 0 }),
+  const [pendingPreview, setPreview] = useState<{
+      source: Dataset;
+      scope: string;
+    } | null>(null),
+    [saveError, setSaveError] = useState(""),
+    [selectedPreviewKind, setPreviewKind] = useState<RecordKind | null>(null),
+    [previewPage, setPreviewPage] = useState(0),
     [reading, setReading] = useState(false),
     [error, setLocalError] = useState(""),
-    [issues, setIssues] = useState<ImportIssue[]>([]),
-    [scope, setScope] = useState("");
+    [issues, setIssues] = useState<ImportIssue[]>([]);
   const [outKind, setOutKind] = useState<RecordKind>("sessions");
+  const [workbookContents, setWorkbookContents] = useState<
+    "report" | "records"
+  >("report");
+  const [imported, setImported] = useState<Dataset | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const feedback = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (pendingPreview || error || imported) {
+      feedback.current?.scrollIntoView({ block: "nearest" });
+      feedback.current?.focus({ preventScroll: true });
+    }
+  }, [pendingPreview, error, imported]);
   const table = tables[sheet],
     columns = columnsFor(kind);
+  const isExcel = file.toLowerCase().endsWith(".xlsx");
+  const worksheets = Object.entries(tables).map(([name, source]) => ({
+    name,
+    count: source.rows.length,
+    headerRow: source.headerRow,
+    kind: detectKind(source),
+  }));
+  const batchSheets = isExcel
+    ? worksheets.filter(
+        (item): item is typeof item & { kind: RecordKind } =>
+          item.kind !== null,
+      )
+    : [];
+  const required =
+    kind === "sessions"
+      ? [
+          "date",
+          "market",
+          ...(!zero
+            ? [
+                "cash_usd",
+                "credit_usd",
+                "snap_usd",
+                "market_bucks_usd",
+                "wic_usd",
+                "other_usd",
+              ]
+            : []),
+        ]
+      : kind === "inventory"
+        ? [
+            "date",
+            "market",
+            "product",
+            "unit",
+            "opening",
+            "received",
+            "sold",
+            "donated",
+            "spoiled",
+            "transferred",
+            "closing",
+          ]
+        : columns.filter((key) => !["id", "source_ref", "notes"].includes(key));
+  const missing = required.filter((key) => !mapping[key]);
   const label = (k: RecordKind) =>
     ({
       sessions: t("Market days", "场次"),
@@ -73,6 +142,8 @@ export function Exchange({
       quotes: t("Supplier quotes", "供应商报价"),
     })[k];
   function resetPreview() {
+    setSaveError("");
+    setImported(null);
     setPreview(null);
     setLocalError("");
     setIssues([]);
@@ -85,19 +156,17 @@ export function Exchange({
     resetPreview();
   }
   function review(data: Dataset, scope: string) {
-    const m = mergeRecords(state, data);
-    setStats({ added: m.added, skipped: m.skipped });
-    setPreview(data);
-    setScope(scope);
+    setPreviewKind(null);
+    setPreviewPage(0);
+    setPreview({ source: data, scope });
   }
   function fail(e: any) {
     setPreview(null);
     setLocalError(e.message);
     setIssues(e instanceof ImportValidationError ? e.issues : []);
   }
-  async function load(e: React.ChangeEvent<HTMLInputElement>) {
-    const f = e.target.files?.[0];
-    if (!f) return;
+  async function load(f?: File) {
+    if (!f || reading || busy) return;
     setReading(true);
     setError("");
     resetPreview();
@@ -105,6 +174,13 @@ export function Exchange({
     setFile(f.name);
     try {
       checkFile(f);
+      if (!/\.(xlsx|csv|tsv|json)$/i.test(f.name))
+        throw new Error(
+          t(
+            "Choose an Excel, CSV, TSV or JSON file.",
+            "请选择 Excel、CSV、TSV 或 JSON 文件。",
+          ),
+        );
       if (f.name.toLowerCase().endsWith(".json")) {
         const v = JSON.parse(await f.text());
         if (
@@ -139,7 +215,6 @@ export function Exchange({
       fail(e);
     } finally {
       setReading(false);
-      e.target.value = "";
     }
   }
   function validate(all = false) {
@@ -155,22 +230,52 @@ export function Exchange({
               ? t(" · ignored: ", " · 已忽略：") + r.ignored.join(", ")
               : ""),
         );
-      } else review(prepareImport(table, mapping, kind, file, zero), sheet);
+      } else
+        review(prepareImport(table, mapping, kind, file, zero, sheet), sheet);
     } catch (e) {
       fail(e);
     }
   }
-  const count = preview
-    ? preview.sessions.length + preview.inventory.length + preview.quotes.length
-    : 0;
+  const validation = useMemo(() => {
+    if (!pendingPreview) return null;
+    try {
+      const result = mergeRecords(state, pendingPreview.source);
+      return {
+        ok: true as const,
+        preview: {
+          ...pendingPreview,
+          added: result.added,
+          skipped: result.skipped,
+          additions: {
+            sessions: result.data.sessions.slice(state.sessions.length),
+            inventory: result.data.inventory.slice(state.inventory.length),
+            quotes: result.data.quotes.slice(state.quotes.length),
+          },
+        },
+      };
+    } catch (error) {
+      return {
+        ok: false as const,
+        message: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }, [pendingPreview, state]);
+  const preview = validation?.ok ? validation.preview : null;
+  const previewKind =
+    selectedPreviewKind ??
+    recordKinds.find((kind) => preview?.additions[kind].length) ??
+    "sessions";
+  const previewRows = preview?.additions[previewKind] ?? [];
+  const shownPage = Math.min(
+    previewPage,
+    Math.max(0, Math.ceil(previewRows.length / previewPageSize) - 1),
+  );
+  const previewStart = shownPage * previewPageSize;
   return (
     <div className="exchange-grid">
       <section className="card import-card">
         <div className="card-head">
           <div>
-            <div className="step-label">
-              01 / {t("BRING RECORDS IN", "导入记录")}
-            </div>
             <h2>{t("Import a spreadsheet", "导入表格")}</h2>
             <p>
               {t(
@@ -181,270 +286,596 @@ export function Exchange({
           </div>
           <FileSpreadsheet size={27} />
         </div>
-        <label className="upload-zone">
-          <Upload size={28} />
+        <label
+          className={`upload-zone ${dragging ? "is-dragging" : ""} ${file ? "has-file" : ""}`}
+          onDragOver={(event) => {
+            event.preventDefault();
+            if (!reading && !busy) setDragging(true);
+          }}
+          onDragLeave={(event) => {
+            if (
+              !event.currentTarget.contains(event.relatedTarget as Node | null)
+            )
+              setDragging(false);
+          }}
+          onDrop={(event) => {
+            event.preventDefault();
+            setDragging(false);
+            if (reading || busy || !event.dataTransfer.files.length) return;
+            if (event.dataTransfer.files.length === 1)
+              void load(event.dataTransfer.files[0]);
+            else {
+              resetPreview();
+              setLocalError(
+                t("Choose one file at a time.", "请一次选择一个文件。"),
+              );
+            }
+          }}
+        >
+          <span className="upload-icon">
+            <Upload size={23} />
+          </span>
           <b>
             {reading
               ? t("Reading file…", "读取中…")
-              : t("Choose your file", "选择文件")}
+              : file
+                ? t("Replace file", "更换文件")
+                : t("Choose your file", "选择文件")}
           </b>
           <span>
-            {t(
-              "Map columns → check preview → confirm import",
-              "映射列名 → 预览核对 → 确认导入",
-            )}
+            {t("Drop a file here, or click to browse", "拖入文件，或点击选择")}
           </span>
           <input
-            aria-label="Import file"
+            aria-label={t("Import file", "导入文件")}
             type="file"
             accept=".csv,.tsv,.xlsx,.json"
-            onChange={load}
+            onChange={(event) => {
+              void load(event.currentTarget.files?.[0]);
+              event.currentTarget.value = "";
+            }}
             disabled={reading || busy}
           />
         </label>
-        <p className="form-help">
+        {file && (
+          <div className="import-file-summary">
+            <FileSpreadsheet size={20} aria-hidden="true" />
+            <span>
+              <b>{file}</b>
+              {!!worksheets.length && (
+                <small>
+                  {isExcel
+                    ? t(
+                        worksheets.length === 1
+                          ? "1 readable worksheet"
+                          : `${worksheets.length} readable worksheets`,
+                        `${worksheets.length} 张可读取的工作表`,
+                      )
+                    : `${table.rows.length} ${t("rows", "行")}`}
+                </small>
+              )}
+            </span>
+            <button
+              className="text-btn"
+              disabled={reading || busy}
+              onClick={() => {
+                setTables({});
+                setSheet("");
+                setFile("");
+                setMapping({});
+                setZero(false);
+                resetPreview();
+              }}
+            >
+              {t("Clear file", "清除文件")}
+            </button>
+          </div>
+        )}
+        <p className="form-help import-merge-help">
           {t(
-            "Imports append safely. Identical records skip; changed records require editing the existing row. JSON restores missing records without replacing your current dataset.",
-            "导入追加记录：相同行跳过，改动行需编辑原记录。JSON 恢复缺失记录，不覆盖现有数据。",
+            "Identical records are skipped. Resolve conflicting records before importing.",
+            "相同记录会自动跳过。有冲突时，请先核对并修正原记录或表格。",
           )}
         </p>
         {table && (
           <>
-            <div className="batch-import">
-              <h3>{t("Import the whole workbook", "整本工作簿导入")}</h3>
-              <p>
-                {Object.entries(tables)
-                  .filter(([, v]) => detectKind(v))
-                  .map(([s, v]) => `${s} (${v.rows.length})`)
-                  .join(" · ") ||
-                  t(
-                    "Use column mapping below for this file.",
-                    "此文件请使用下方列名映射。",
-                  )}
-              </p>
-              <button
-                className="btn primary"
-                disabled={busy}
-                onClick={() => validate(true)}
-              >
-                {t("Validate all record sheets", "校验所有记录表")}
-              </button>
-            </div>
-            <div className="form-grid">
-              <label className="field">
-                {t("Worksheet", "工作表")}
-                <select value={sheet} onChange={(e) => choose(e.target.value)}>
-                  {Object.keys(tables).map((s) => (
-                    <option key={s}>{s}</option>
+            {!!batchSheets.length && (
+              <section className="batch-import">
+                <h3>
+                  <FileCheck2 size={18} />
+                  {t("Workbook detected", "已识别工作簿")}
+                </h3>
+                <ul className="import-sheet-list">
+                  {batchSheets.map((item) => (
+                    <li key={item.name}>
+                      <b>{item.name}</b>
+                      <small>
+                        {item.name.toLowerCase() !==
+                          label(item.kind).toLowerCase() &&
+                          `${label(item.kind)} · `}
+                        {t(
+                          item.count === 1 ? "1 row" : `${item.count} rows`,
+                          `${item.count} 行`,
+                        )}
+                        {(item.headerRow ?? 1) > 1 &&
+                          t(
+                            ` · header row ${item.headerRow}`,
+                            ` · 第 ${item.headerRow} 行为表头`,
+                          )}
+                      </small>
+                    </li>
                   ))}
-                </select>
-              </label>
-              <label className="field">
-                {t("Record type", "记录类型")}
-                <select
-                  value={kind}
-                  onChange={(e) => choose(sheet, e.target.value as RecordKind)}
+                </ul>
+                {worksheets.length > batchSheets.length && (
+                  <details className="excluded-sheets">
+                    <summary>
+                      {t(
+                        "Sheets excluded from batch import",
+                        "整批导入时跳过的工作表",
+                      )}
+                    </summary>
+                    <p>
+                      {worksheets
+                        .filter((item) => !item.kind)
+                        .map((item) => item.name)
+                        .join(" · ")}
+                    </p>
+                  </details>
+                )}
+                <button
+                  className="btn primary"
+                  disabled={busy}
+                  onClick={() => validate(true)}
                 >
-                  {(["sessions", "inventory", "quotes"] as const).map((k) => (
-                    <option key={k} value={k}>
-                      {label(k)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <details className="column-mapping" open>
+                  {t("Validate all record sheets", "校验所有记录表")}
+                  <ArrowRight size={16} />
+                </button>
+              </section>
+            )}
+            <details className="manual-import" open={!batchSheets.length}>
               <summary>
                 {t("Map columns for one sheet", "单表列名映射")}
               </summary>
-              <div className="mapping-list">
-                {columns.map((c) => (
-                  <label key={c}>
-                    <span>
-                      {c}
-                      <small>{c.endsWith("_usd") ? "USD" : ""}</small>
-                    </span>
-                    <ArrowRight size={13} />
+              <fieldset disabled={busy} className="manual-import-fields">
+                <div className="form-grid">
+                  <label className="field">
+                    {t("Worksheet", "工作表")}
                     <select
-                      aria-label={"Map " + c}
-                      value={mapping[c] ?? ""}
-                      onChange={(e) => {
-                        setMapping({ ...mapping, [c]: e.target.value });
-                        resetPreview();
-                      }}
+                      value={sheet}
+                      onChange={(e) => choose(e.target.value)}
                     >
-                      <option value="">{t("Not mapped", "未映射")}</option>
-                      {table.headers.map((h) => (
-                        <option key={h}>{h}</option>
+                      {Object.keys(tables).map((s) => (
+                        <option key={s}>{s}</option>
                       ))}
                     </select>
                   </label>
-                ))}
-              </div>
-            </details>
-            <p className="form-help">
-              {t(
-                "Dates YYYY-MM-DD. Unmapped ID generates an ID; session defaults to Main; format mobile; status held; source filename. Unknown costs and transactions stay blank. Inventory quantities and all quote drivers need explicit values.",
-                "日期为 YYYY-MM-DD。未映射 ID 自动生成，场次默认 Main，类型 mobile，状态 held，来源为文件名。未知成本和笔数留空；库存及报价参数须明确填写。",
-              )}
-            </p>
-            {kind === "sessions" && (
-              <label className="check-label">
-                <input
-                  type="checkbox"
-                  checked={zero}
-                  onChange={(e) => {
-                    setZero(e.target.checked);
-                    resetPreview();
-                  }}
-                />
-                {t(
-                  "I confirm that payment methods without mapped columns were not used (0).",
-                  "我确认未映射的支付方式没有使用（金额为 0）。",
+                  <label className="field">
+                    {t("Record type", "记录类型")}
+                    <select
+                      value={kind}
+                      onChange={(e) =>
+                        choose(sheet, e.target.value as RecordKind)
+                      }
+                    >
+                      {recordKinds.map((k) => (
+                        <option key={k} value={k}>
+                          {label(k)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <details className="source-preview">
+                  <summary>
+                    {t("Preview source rows", "查看原表样例")} · {sheet}
+                    {table.headerRow &&
+                      t(
+                        ` · header row ${table.headerRow}`,
+                        ` · 第 ${table.headerRow} 行为表头`,
+                      )}
+                  </summary>
+                  <p className="form-help">
+                    {t(
+                      "First 3 data rows, before column mapping.",
+                      "列名映射前的前三条数据。",
+                    )}
+                  </p>
+                  <div
+                    className="table-scroll"
+                    role="region"
+                    aria-label={t("Worksheet sample", "工作表样例")}
+                    tabIndex={0}
+                  >
+                    <table>
+                      <thead>
+                        <tr>
+                          <th scope="col">{t("Row", "行")}</th>
+                          {table.headers.map((header) => (
+                            <th key={header} scope="col">
+                              {header}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {table.rows.slice(0, 3).map((row, i) => (
+                          <tr key={i}>
+                            <th scope="row">
+                              {table.rowNumbers?.[i] ?? i + 2}
+                            </th>
+                            {table.headers.map((header) => (
+                              <td key={header}>{row[header] || "—"}</td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+                <div
+                  className={`mapping-progress ${missing.length ? "needs-attention" : ""}`}
+                  aria-live="polite"
+                >
+                  <b>
+                    {Object.values(mapping).filter(Boolean).length} /{" "}
+                    {columns.length} {t("fields mapped", "个字段已映射")}
+                  </b>
+                  <p>
+                    {missing.length
+                      ? `${t("Required fields still needed: ", "仍需映射的必填字段：")}${missing.join(", ")}`
+                      : t(
+                          "Required columns are mapped. Validate to check every row.",
+                          "必填列已映射，请校验每一行的内容。",
+                        )}
+                  </p>
+                </div>
+                <div className="mapping-list">
+                  {columns.map((c) => (
+                    <label key={c}>
+                      <span>
+                        {c}
+                        <small>
+                          {c.endsWith("_usd") ? "USD · " : ""}
+                          {required.includes(c)
+                            ? t("Required", "必填")
+                            : t("Optional / default", "选填 / 有默认值")}
+                        </small>
+                        {mapping[c] && (
+                          <small>
+                            {t("Sample: ", "样例：")}
+                            {table.rows[0]?.[mapping[c]] || t("Blank", "空白")}
+                          </small>
+                        )}
+                      </span>
+                      <ArrowRight size={13} />
+                      <select
+                        aria-label={"Map " + c}
+                        value={mapping[c] ?? ""}
+                        onChange={(e) => {
+                          setMapping({ ...mapping, [c]: e.target.value });
+                          resetPreview();
+                        }}
+                      >
+                        <option value="">{t("Not mapped", "未映射")}</option>
+                        {table.headers.map((h) => (
+                          <option
+                            key={h}
+                            disabled={Object.entries(mapping).some(
+                              ([key, value]) => key !== c && value === h,
+                            )}
+                          >
+                            {h}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                </div>
+                <p className="form-help">
+                  {t(
+                    "Use Excel dates or YYYY-MM-DD. Leave unknown costs and transactions blank.",
+                    "日期可使用 Excel 日期或 YYYY-MM-DD。未知成本和交易笔数请留空。",
+                  )}
+                </p>
+                {kind === "sessions" && (
+                  <label className="check-label">
+                    <input
+                      type="checkbox"
+                      checked={zero}
+                      onChange={(e) => {
+                        setZero(e.target.checked);
+                        resetPreview();
+                      }}
+                    />
+                    {t(
+                      "I confirm that payment methods without mapped columns were not used (0).",
+                      "我确认未映射的支付方式没有使用（金额为 0）。",
+                    )}
+                  </label>
                 )}
-              </label>
-            )}
-            <button
-              className="btn secondary"
-              disabled={busy}
-              onClick={() => validate()}
-            >
-              {t("Validate & preview", "校验并预览")}
-              <ArrowRight size={16} />
-            </button>
+                <button
+                  className="btn secondary"
+                  disabled={busy}
+                  onClick={() => validate()}
+                >
+                  {t("Validate & preview", "校验并预览")}
+                  <ArrowRight size={16} />
+                </button>
+              </fieldset>
+            </details>
           </>
         )}
-        {error && (
-          <div className="alert error" role="alert">
-            {error}
-          </div>
-        )}
-        {!!issues.length && (
-          <div className="import-errors">
-            <button
-              className="btn secondary"
-              onClick={() =>
-                download(
-                  new Blob(
-                    [
-                      delimited(
-                        ["sheet", "row", "error"],
-                        issues.map((i) => [i.sheet, i.row, i.message]),
-                      ),
-                    ],
-                    { type: "text/csv;charset=utf-8" },
-                  ),
-                  `import-errors-${today()}.csv`,
-                )
-              }
+        <div className="import-feedback" ref={feedback} tabIndex={-1}>
+          {imported && (
+            <section
+              className="import-complete"
+              aria-label={t("Import complete", "导入完成")}
             >
-              <Download size={16} />
-              {t("Download error report", "下载错误清单")} ({issues.length})
-            </button>
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>{t("Sheet", "工作表")}</th>
-                    <th>{t("Row", "行")}</th>
-                    <th>{t("Error", "错误")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {issues.slice(0, 50).map((i, n) => (
-                    <tr key={n}>
-                      <td>{i.sheet}</td>
-                      <td>{i.row}</td>
-                      <td>{i.message}</td>
+              <h3>
+                <CheckCircle2 size={18} />
+                {t("Records saved. What next?", "记录已保存，接着做什么？")}
+              </h3>
+              <div className="button-row">
+                {!!imported.sessions.length && (
+                  <button
+                    className="btn secondary"
+                    onClick={() => onOpenRecords("sessions")}
+                  >
+                    {t("View market log", "查看场次记录")}
+                    <ArrowRight size={14} />
+                  </button>
+                )}
+                {!!imported.inventory.length && (
+                  <button
+                    className="btn secondary"
+                    onClick={() => onOpenRecords("inventory")}
+                  >
+                    {t("View inventory", "查看库存流水")}
+                    <ArrowRight size={14} />
+                  </button>
+                )}
+                {!!imported.quotes.length && (
+                  <button
+                    className="btn secondary"
+                    onClick={() => onOpenRecords("quotes")}
+                  >
+                    {t("Compare supplier quotes", "比较供应商报价")}
+                    <ArrowRight size={14} />
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+          {error && (
+            <div className="alert error" role="alert">
+              {error}
+            </div>
+          )}
+          {!!issues.length && (
+            <div className="import-errors">
+              <button
+                className="btn secondary"
+                onClick={() =>
+                  download(
+                    new Blob(
+                      [
+                        delimited(
+                          ["sheet", "row", "error"],
+                          issues.map((i) => [i.sheet, i.row, i.message]),
+                        ),
+                      ],
+                      { type: "text/csv;charset=utf-8" },
+                    ),
+                    `import-errors-${today()}.csv`,
+                  )
+                }
+              >
+                <Download size={16} />
+                {t("Download error report", "下载错误清单")} ({issues.length})
+              </button>
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{t("Sheet", "工作表")}</th>
+                      <th>{t("Row", "行")}</th>
+                      <th>{t("Error", "错误")}</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <p className="form-help">
-              {t(
-                "Showing first 50 errors; download contains every error. No rows have been saved.",
-                "最多显示 50 项，下载包含全部错误。尚未保存任何行。",
-              )}
-            </p>
-          </div>
-        )}
-        {preview && (
-          <div className="preview-box">
-            <h3>
-              <CheckCircle2 size={18} />
-              {t("Ready to review", "待核对导入")}
-            </h3>
-            <p>
-              {file} · {preview.sessions.length} {t("sessions", "场次")} ·{" "}
-              {preview.inventory.length} {t("inventory rows", "库存记录")} ·{" "}
-              {preview.quotes.length} {t("quotes", "报价")}
-            </p>
-            <p>{scope}</p>
-            <div className="import-totals">
-              <b>
-                {stats.added} {t("to add", "条新增")}
-              </b>
-              <span>
-                {stats.skipped} {t("duplicates to skip", "条相同记录跳过")}
-              </span>
-            </div>
-            <div className="table-scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Market / supplier</th>
-                    <th>{t("Sales / product", "销售 / 商品")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {[
-                    ...preview.sessions,
-                    ...preview.inventory,
-                    ...preview.quotes,
-                  ]
-                    .slice(0, 8)
-                    .map((r, i) => (
-                      <tr key={i}>
-                        <td>{r.date}</td>
-                        <td>{"supplier" in r ? r.supplier : r.market}</td>
-                        <td>
-                          {"tenders" in r
-                            ? "$" + (sales(r) / 100).toFixed(2)
-                            : r.product + " / " + r.unit}
-                        </td>
+                  </thead>
+                  <tbody>
+                    {issues.slice(0, 50).map((i, n) => (
+                      <tr key={n}>
+                        <td>{i.sheet}</td>
+                        <td>{i.row}</td>
+                        <td>{i.message}</td>
                       </tr>
                     ))}
-                </tbody>
-              </table>
+                  </tbody>
+                </table>
+              </div>
+              <p className="form-help">
+                {t(
+                  "Showing first 50 errors; download contains every error. No rows have been saved.",
+                  "最多显示 50 项，下载包含全部错误。尚未保存任何行。",
+                )}
+              </p>
             </div>
-            <p className="form-help">
-              {t(
-                "First 8 rows shown. Every row has been validated; any conflict stops the entire batch.",
-                "显示前 8 行；整批均已校验，任何冲突都会阻止整批导入。",
+          )}
+          {validation?.ok === false && (
+            <div className="alert error" role="alert">
+              {validation.message}
+            </div>
+          )}
+          {preview && (
+            <div className="preview-box">
+              <h3>
+                <CheckCircle2 size={18} />
+                {t("Ready to review", "待核对导入")}
+              </h3>
+              <p>
+                {file} · {preview.scope}
+              </p>
+              <div className="import-totals">
+                <b>
+                  {preview.added} {t("to add", "条新增")}
+                </b>
+                <span>
+                  {preview.skipped} {t("duplicates to skip", "条相同记录跳过")}
+                </span>
+              </div>
+              {saveError && (
+                <div className="alert error" role="alert">
+                  {saveError}
+                </div>
               )}
-            </p>
-            <button
-              className="btn primary"
-              disabled={busy || (mode === "actual" && !connected) || !count}
-              onClick={async () => {
-                if (await mutate("import", { data: preview })) setPreview(null);
-              }}
-            >
-              {t("Confirm import", "确认导入")}
-            </button>
-          </div>
-        )}
+              {preview.added > 0 ? (
+                <>
+                  <fieldset className="preview-kinds">
+                    <legend>
+                      {t("New records by type", "按类型核对新增记录")}
+                    </legend>
+                    {recordKinds
+                      .filter((k) => preview.source[k].length)
+                      .map((k) => (
+                        <label key={k}>
+                          <input
+                            type="radio"
+                            name="import-preview-kind"
+                            checked={previewKind === k}
+                            onChange={() => {
+                              setPreviewKind(k);
+                              setPreviewPage(0);
+                            }}
+                          />
+                          {label(k)} <b>{preview.additions[k].length}</b>
+                        </label>
+                      ))}
+                  </fieldset>
+                  {previewRows.length > 0 ? (
+                    <>
+                      <div
+                        className="table-scroll"
+                        role="region"
+                        tabIndex={0}
+                        aria-label={t("New records", "新增记录")}
+                      >
+                        <table>
+                          <thead>
+                            <tr>
+                              <th scope="col">{t("Date", "日期")}</th>
+                              <th scope="col">
+                                {previewKind === "quotes"
+                                  ? t("Supplier", "供应商")
+                                  : t("Market / session", "点位 / 场次")}
+                              </th>
+                              <th scope="col">
+                                {previewKind === "sessions"
+                                  ? t("Sales", "销售")
+                                  : t("Product / unit", "商品 / 单位")}
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {previewRows
+                              .slice(
+                                previewStart,
+                                previewStart + previewPageSize,
+                              )
+                              .map((r) => (
+                                <tr key={r.id}>
+                                  <td>{r.date}</td>
+                                  <td>
+                                    {"supplier" in r
+                                      ? r.supplier
+                                      : `${r.market} / ${r.session}`}
+                                  </td>
+                                  <td>
+                                    {"tenders" in r
+                                      ? "$" + (sales(r) / 100).toFixed(2)
+                                      : r.product + " / " + r.unit}
+                                  </td>
+                                </tr>
+                              ))}
+                          </tbody>
+                        </table>
+                      </div>
+                      {previewRows.length > previewPageSize && (
+                        <div className="preview-pages">
+                          <button
+                            className="btn secondary"
+                            disabled={shownPage === 0}
+                            onClick={() => setPreviewPage(shownPage - 1)}
+                          >
+                            {t("Previous", "上一页")}
+                          </button>
+                          <span aria-live="polite">
+                            {previewStart + 1}–
+                            {Math.min(
+                              previewStart + previewPageSize,
+                              previewRows.length,
+                            )}{" "}
+                            / {previewRows.length}
+                          </span>
+                          <button
+                            className="btn secondary"
+                            disabled={
+                              previewStart + previewPageSize >=
+                              previewRows.length
+                            }
+                            onClick={() => setPreviewPage(shownPage + 1)}
+                          >
+                            {t("Next", "下一页")}
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <p>
+                      {t(
+                        "This record type has no new rows.",
+                        "此类型没有新增记录。",
+                      )}
+                    </p>
+                  )}
+                  <button
+                    className="btn primary"
+                    disabled={busy || (mode === "actual" && !connected)}
+                    onClick={async () => {
+                      setSaveError("");
+                      const result = await mutate({
+                        type: "import",
+                        data: preview.source,
+                      });
+                      if (result.ok) {
+                        setImported(preview.additions);
+                        setPreview(null);
+                      } else setSaveError(result.message);
+                    }}
+                  >
+                    {t("Confirm import", "确认导入")}
+                  </button>
+                </>
+              ) : (
+                <p>
+                  {preview.skipped
+                    ? t(
+                        "All rows match existing records.",
+                        "所有记录均已存在。",
+                      )
+                    : t(
+                        "This file contains no data rows.",
+                        "文件中没有数据行。",
+                      )}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
       </section>
       <div className="export-stack">
         <section className="card">
           <div className="card-head">
             <div>
-              <div className="step-label">
-                02 / {t("TAKE RECORDS WITH YOU", "导出与备份")}
-              </div>
-              <h2>{t("A copy you can keep.", "随时留存完整副本。")}</h2>
+              <h2>{t("Export & backup", "导出与备份")}</h2>
               <p>
                 {t(
                   "These exports include the entire workspace. Use the register export buttons for filtered rows.",
@@ -454,15 +885,41 @@ export function Exchange({
             </div>
           </div>
           <div className="export-buttons">
-            <button disabled={busy} onClick={() => exportFile()}>
-              <FileSpreadsheet size={22} />
+            <label className="field workbook-contents">
+              {t("Excel workbook contents", "Excel 工作簿内容")}
+              <select
+                value={workbookContents}
+                onChange={(e) =>
+                  setWorkbookContents(e.target.value as typeof workbookContents)
+                }
+              >
+                <option value="report">
+                  {t("Report and records", "分析报表和原始记录")}
+                </option>
+                <option value="records">
+                  {t("Records only", "仅原始记录")}
+                </option>
+              </select>
+            </label>
+            <button
+              disabled={busy}
+              onClick={() => exportFile({ contents: workbookContents })}
+            >
+              <span className="file-icon">
+                <FileSpreadsheet size={20} />
+              </span>
               <span>
                 <b>{t("Excel workbook", "Excel 工作簿")}</b>
                 <small>
-                  {t(
-                    "Summary, daily / monthly, market performance + all records",
-                    "汇总、日月趋势、点位表现与全部记录",
-                  )}
+                  {workbookContents === "report"
+                    ? t(
+                        "Summary, daily / monthly, market performance + all records",
+                        "汇总、日月趋势、点位表现与全部记录",
+                      )
+                    : t(
+                        "Market days, inventory, supplier quotes and field definitions",
+                        "场次、库存、供应商报价与字段说明",
+                      )}
                 </small>
               </span>
               <Download size={18} />
@@ -495,7 +952,9 @@ export function Exchange({
                 )
               }
             >
-              <Database size={22} />
+              <span className="file-icon">
+                <Database size={20} />
+              </span>
               <span>
                 <b>{t("Complete backup", "完整记录备份")}</b>
                 <small>
@@ -507,8 +966,13 @@ export function Exchange({
               </span>
               <Download size={18} />
             </button>
-            <button disabled={busy} onClick={() => exportFile(true)}>
-              <NotebookPen size={22} />
+            <button
+              disabled={busy}
+              onClick={() => exportFile({ contents: "template" })}
+            >
+              <span className="file-icon">
+                <NotebookPen size={20} />
+              </span>
               <span>
                 <b>{t("Blank import template", "空白录入模板")}</b>
                 <small>
@@ -530,7 +994,7 @@ export function Exchange({
                 value={outKind}
                 onChange={(e) => setOutKind(e.target.value as RecordKind)}
               >
-                {(["sessions", "inventory", "quotes"] as const).map((k) => (
+                {recordKinds.map((k) => (
                   <option key={k} value={k}>
                     {label(k)} ({state[k].length})
                   </option>

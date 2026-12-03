@@ -1,4 +1,10 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, {
+  useState,
+  useEffect,
+  useMemo,
+  useRef,
+  type MouseEvent,
+} from "react";
 import { createRoot } from "react-dom/client";
 import {
   BarChart,
@@ -44,6 +50,9 @@ import {
   type Dataset,
   type Session,
   type Inventory,
+  type Tender,
+  type Cost,
+  type MarketRecord,
   tenderKeys,
   costKeys,
   summary,
@@ -63,14 +72,36 @@ import {
   exampleData,
   download,
   exportWorkbook,
+  type WorkbookOptions,
   exportDelimited,
   delimited,
 } from "./data";
 import "./style.css";
 import { Exchange } from "./Exchange";
+import { Dialog as Modal } from "./Dialog";
+import "./usability.css";
 import { Insights, InventoryVisuals } from "./Insights";
 import { Procurement } from "./Procurement";
 import { readBrowserRecords, saveBrowserRecords } from "./browserStorage";
+import {
+  emptyScope,
+  filterInventory,
+  filterSessions,
+  inScope,
+  periodRange,
+  type Page,
+  type Period,
+  type RegisterFilters,
+} from "./workflow";
+import { pageHref, useWorkspaceView } from "./useWorkspaceView";
+import { RecordFeedback, DeleteRecordDialog } from "./RecordFeedback";
+import {
+  recordConflict,
+  StaleRecordsError,
+  type RecordConflict,
+  type WriteRecords,
+  type WriteResult,
+} from "./recordWrites";
 const browserHosted = import.meta.env.VITE_OPERATIONS_STORAGE === "browser";
 const colors = [
   "#214d40",
@@ -80,13 +111,6 @@ const colors = [
   "#a5a6c3",
   "#d4d7d0",
 ];
-type Page =
-  | "overview"
-  | "sessions"
-  | "inventory"
-  | "exchange"
-  | "planning"
-  | "procurement";
 type State = Dataset & { revision: number };
 const money = (n: number | null | undefined) =>
   n == null
@@ -98,12 +122,40 @@ const money = (n: number | null | undefined) =>
       }).format(n / 100);
 const amount = (n: number) => money(n * 100);
 const empty: State = { sessions: [], inventory: [], quotes: [], revision: 0 };
+async function readActualRecords(): Promise<State> {
+  if (browserHosted) return readBrowserRecords(localStorage);
+  const response = await fetch("/api/state");
+  if (!response.ok) throw new Error("Unable to read records");
+  const { revision, ...data } = await response.json();
+  return { ...datasetSchema.parse(data), revision };
+}
 function App() {
   const [zh, setZh] = useState(
     localStorage.getItem("operations-language") === "zh",
   );
   const t = (en: string, cn: string) => (zh ? cn : en);
-  const [page, setPage] = useState<Page>("overview");
+  const workspace = useWorkspaceView();
+  const {
+    page,
+    scope,
+    filters,
+    period,
+    registerPage,
+    pageSize,
+    drill,
+    inventoryChartId,
+    chartTables,
+  } = workspace.view;
+  const { market, from, to } = scope;
+  const {
+    search,
+    status: registerStatus,
+    sort: registerSort,
+    tender: registerTender,
+    cost: registerCost,
+    session: registerSession,
+  } = filters;
+  const { pageTitle, reviewRecords, updateFilters, updateScope } = workspace;
   const [mode, setMode] = useState<"demo" | "actual">("demo");
   const [demo, setDemo] = useState<State>(() => {
     try {
@@ -127,53 +179,86 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [market, setMarket] = useState("");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [period, setPeriod] = useState<"day" | "week" | "month">("day");
+  const [downloadResult, setDownloadResult] = useState<{
+    name: string;
+    success: boolean;
+  } | null>(null);
+  useEffect(() => {
+    const show = (event: Event) =>
+      setDownloadResult(
+        (event as CustomEvent<{ name: string; success: boolean }>).detail,
+      );
+    window.addEventListener("operations-download", show);
+    return () => window.removeEventListener("operations-download", show);
+  }, []);
   const [editor, setEditor] = useState<{
     kind: "sessions" | "inventory";
     record?: Session | Inventory;
   } | null>(null);
   const [remove, setRemove] = useState<{
     kind: "sessions" | "inventory";
-    id: string;
+    record: Session | Inventory;
   } | null>(null);
   const [navOpen, setNavOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const [registerStatus, setRegisterStatus] = useState("");
-  const [registerSort, setRegisterSort] = useState("date_desc");
-  const [registerPage, setRegisterPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
+  const navToggle = useRef<HTMLButtonElement>(null);
+  const sidebar = useRef<HTMLElement>(null);
+  const registerHeading = useRef<HTMLHeadingElement>(null);
+  const pageTurn = useRef(false);
+  function closeNavigation() {
+    setNavOpen(false);
+    requestAnimationFrame(() => navToggle.current?.focus());
+  }
   useEffect(() => {
-    setSearch("");
-    setRegisterStatus("");
-    setRegisterSort("date_desc");
-    setRegisterPage(1);
-  }, [page, mode]);
+    if (!navOpen) return;
+    sidebar.current
+      ?.querySelector<HTMLElement>('[aria-current="page"]')
+      ?.focus();
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeNavigation();
+    };
+    const desktop = window.matchMedia("(min-width: 651px)");
+    const closeOnResize = (event: MediaQueryListEvent) => {
+      if (event.matches) setNavOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    desktop.addEventListener("change", closeOnResize);
+    return () => {
+      window.removeEventListener("keydown", closeOnEscape);
+      desktop.removeEventListener("change", closeOnResize);
+    };
+  }, [navOpen]);
   useEffect(() => {
-    setRegisterPage(1);
-  }, [search, registerStatus, registerSort, pageSize, market, from, to]);
+    const closeOnBack = () => setNavOpen(false);
+    window.addEventListener("popstate", closeOnBack);
+    return () => window.removeEventListener("popstate", closeOnBack);
+  }, []);
+  function openPage(event: MouseEvent<HTMLAnchorElement>, next: Page) {
+    if (
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    event.preventDefault();
+    setNavOpen(false);
+    workspace.navigate(next);
+  }
+  function reviewPeriod(key: string, bucket: Period, tender: Tender | "" = "") {
+    reviewRecords("sessions", {
+      label: ["Chart selection · " + key, "图表所选时期 · " + key],
+      ...periodRange(key, bucket, { from, to }),
+      status: "held",
+      tender,
+    });
+  }
   const state = mode === "demo" ? demo : actual;
   async function refresh() {
     setLoading(true);
     setError("");
     try {
-      let data: State;
-      if (browserHosted) data = readBrowserRecords(localStorage);
-      else {
-        const r = await fetch("/api/state");
-        if (!r.ok) throw new Error();
-        data = await r.json();
-      }
-      setActual({
-        ...datasetSchema.parse({
-          sessions: data.sessions,
-          inventory: data.inventory,
-          quotes: data.quotes,
-        }),
-        revision: data.revision,
-      });
+      setActual(await readActualRecords());
       setConnected(true);
     } catch (e: any) {
       setConnected(false);
@@ -196,59 +281,48 @@ function App() {
     localStorage.setItem("operations-language", zh ? "zh" : "en");
     document.documentElement.lang = zh ? "zh-CN" : "en";
   }, [zh]);
-  useEffect(() => {
-    const listener = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (!busy) {
-          setEditor(null);
-          setRemove(null);
-        }
-        setNavOpen(false);
-      }
-    };
-    window.addEventListener("keydown", listener);
-    return () => window.removeEventListener("keydown", listener);
-  }, [busy]);
-  async function mutate(action: string, payload: any) {
+  const mutate: WriteRecords = async (write) => {
     setBusy(true);
+    setDownloadResult(null);
     setError("");
     setNotice("");
     try {
       if (mode === "demo") {
         let next: Dataset = {
-          sessions: [...demo.sessions],
-          inventory: [...demo.inventory],
-          quotes: [...demo.quotes],
+          sessions: demo.sessions,
+          inventory: demo.inventory,
+          quotes: demo.quotes,
         };
         let added: number | undefined;
-        if (action === "import") {
-          const merged = mergeRecords(next, payload.data);
+        if (write.type === "import") {
+          const merged = mergeRecords(next, write.data);
           next = merged.data;
           added = merged.added;
-        } else if (action.startsWith("delete/")) {
-          const [, kind, id] = action.split("/");
-          (next as any)[kind] = (next as any)[kind].filter(
-            (r: any) => r.id !== decodeURIComponent(id),
-          );
+        } else if (write.type === "delete") {
+          next = {
+            ...next,
+            [write.kind]: next[write.kind].filter(
+              (r) => r.id !== write.original.id,
+            ),
+          };
         } else {
-          const kind = action.split("/")[1] as
-            "sessions" | "inventory" | "quotes";
-          const row = payload.record;
-          const list = next[kind] as any[];
+          const row = write.record;
+          const list: MarketRecord[] = [...next[write.kind]];
           if (
             list.some((r) => r.id !== row.id && recordKey(r) === recordKey(row))
           )
             throw new Error(
               t(
-                "A record already exists for that date, market and session.",
-                "此日期、点位及场次的记录已存在。",
+                "A record with the same identifying fields already exists.",
+                "识别字段相同的记录已存在。",
               ),
             );
-          const i = list.findIndex((r) => r.id === row.id);
-          if (i >= 0) list[i] = row;
+          const index = list.findIndex((r) => r.id === row.id);
+          if (index >= 0) list[index] = row;
           else list.push(row);
+          next = { ...next, [write.kind]: list };
         }
-        datasetSchema.parse(next);
+        next = datasetSchema.parse(next);
         localStorage.setItem("operations-demo-v1", JSON.stringify(next));
         setDemo({ ...next, revision: demo.revision + 1 });
         setNotice(
@@ -262,26 +336,50 @@ function App() {
       } else {
         if (!connected)
           throw new Error(
-            t(
-              browserHosted
-                ? "Refresh browser records before saving."
-                : "Connect to the local records service first.",
-              browserHosted
-                ? "请刷新浏览器记录后再保存。"
-                : "请先连接本地记录服务。",
-            ),
+            t("Refresh records before saving.", "请刷新记录后再保存。"),
           );
+        // Compare against the version seen when this editor or confirmation opened.
+        // Storage checks the revision again if another write happens after this comparison.
+        if (
+          write.type !== "import" &&
+          recordConflict(actual, write.kind, write.original)
+        )
+          return {
+            ok: false,
+            message: t(
+              "Review the latest record before making changes.",
+              "请先查看最新记录，再进行修改。",
+            ),
+          };
+        const action =
+          write.type === "import"
+            ? "import"
+            : write.type === "save"
+              ? "records/" + write.kind
+              : "delete/" +
+                write.kind +
+                "/" +
+                encodeURIComponent(write.original.id);
+        const payload =
+          write.type === "import"
+            ? { data: write.data }
+            : write.type === "save"
+              ? { record: write.record }
+              : {};
         let data: State & { added?: number; skipped?: number };
-        if (browserHosted)
+        if (browserHosted) {
           data = await saveBrowserRecords(action, payload, actual.revision);
-        else {
-          const res = await fetch("/api/" + action, {
+        } else {
+          const response = await fetch("/api/" + action, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ ...payload, revision: actual.revision }),
           });
-          data = await res.json();
-          if (!res.ok) throw new Error((data as any).error ?? "Unable to save");
+          if (response.status === 409) throw new StaleRecordsError();
+          const body = await response.json();
+          if (!response.ok)
+            throw new Error(body.error ?? t("Unable to save.", "保存失败。"));
+          data = body;
         }
         setActual(data);
         setNotice(
@@ -300,16 +398,40 @@ function App() {
               ),
         );
       }
-      setEditor(null);
-      setRemove(null);
-      return true;
-    } catch (e: any) {
-      setError(e.message);
-      return false;
+      return { ok: true };
+    } catch (error) {
+      if (error instanceof StaleRecordsError) {
+        try {
+          // Reload data without replacing the mounted form or import preview.
+          setActual(await readActualRecords());
+          return {
+            ok: false,
+            message: t(
+              "Records changed in another tab. Latest records loaded. Review this screen and try again.",
+              "记录已在另一个标签页更新。已载入最新记录，请核对当前页面后重试。",
+            ),
+          };
+        } catch {
+          return {
+            ok: false,
+            message: t(
+              "Records changed in another tab. The latest records could not be loaded. Your changes are kept here. Try again to reconnect.",
+              "记录已在另一个标签页更新，暂时无法载入最新记录。当前修改仍保留，请重试连接。",
+            ),
+          };
+        }
+      }
+      return {
+        ok: false,
+        message:
+          error instanceof Error
+            ? error.message
+            : t("Unable to save.", "保存失败。"),
+      };
     } finally {
       setBusy(false);
     }
-  }
+  };
   function switchMode(next: "demo" | "actual") {
     if (next === mode) return;
     if (next === "actual") {
@@ -317,12 +439,11 @@ function App() {
       setConnected(false);
     }
     setMode(next);
-    setMarket("");
-    setFrom("");
-    setTo("");
+    workspace.resetWorkspace();
     setNotice("");
     setError("");
     setEditor(null);
+    setRemove(null);
   }
   const sites = [
     ...new Set(
@@ -331,65 +452,37 @@ function App() {
         .concat(state.inventory.map((s) => s.market)),
     ),
   ].sort();
-  const selected = (s: { date: string; market: string }) =>
-    (!market || s.market === market) &&
-    (!from || s.date >= from) &&
-    (!to || s.date <= to);
   const rows = useMemo(
-    () => state.sessions.filter(selected),
-    [state, market, from, to],
+    () => state.sessions.filter((row) => inScope(row, scope)),
+    [state.sessions, scope],
   );
-  const inventory = state.inventory.filter(selected);
-  const foundSessions = rows
-    .filter(
-      (s) =>
-        (!search ||
-          [s.date, s.market, s.session, s.source_ref, s.notes]
-            .join(" ")
-            .toLowerCase()
-            .includes(search.toLowerCase())) &&
-        (!registerStatus ||
-          (registerStatus === "incomplete"
-            ? totalCosts(s) === null
-            : s.status === registerStatus)),
-    )
-    .sort((a, b) =>
-      registerSort === "sales_desc"
-        ? sales(b) - sales(a)
-        : registerSort === "date_asc"
-          ? a.date.localeCompare(b.date)
-          : b.date.localeCompare(a.date),
-    );
-  const foundInventory = inventory
-    .filter(
-      (s) =>
-        (!search ||
-          [
-            s.date,
-            s.market,
-            s.session,
-            s.product,
-            s.unit,
-            s.source_ref,
-            s.notes,
-          ]
-            .join(" ")
-            .toLowerCase()
-            .includes(search.toLowerCase())) &&
-        (registerStatus !== "spoiled" || s.spoiled > 0),
-    )
-    .sort((a, b) =>
-      registerSort === "product"
-        ? a.product.localeCompare(b.product)
-        : registerSort === "date_asc"
-          ? a.date.localeCompare(b.date)
-          : b.date.localeCompare(a.date),
-    );
+  const inventory = useMemo(
+    () => state.inventory.filter((row) => inScope(row, scope)),
+    [state.inventory, scope],
+  );
+  const foundSessions = useMemo(
+    () => filterSessions(rows, filters),
+    [rows, filters],
+  );
+  const foundInventory = useMemo(
+    () => filterInventory(inventory, filters),
+    [inventory, filters],
+  );
   const registerCount =
     page === "inventory" ? foundInventory.length : foundSessions.length;
   const lastPage = Math.max(1, Math.ceil(registerCount / pageSize)),
     safePage = Math.min(registerPage, lastPage),
     offset = (safePage - 1) * pageSize;
+  useEffect(() => {
+    if (!pageTurn.current) return;
+    pageTurn.current = false;
+    registerHeading.current?.focus({ preventScroll: true });
+    registerHeading.current?.scrollIntoView({ block: "start" });
+  }, [safePage]);
+  function turnRegisterPage(next: number) {
+    pageTurn.current = true;
+    workspace.setRegisterPage(next);
+  }
   const stats = summary(rows);
   const chart = grouped(rows, period);
   const tenders = tenderKeys.map((k, i) => ({
@@ -429,11 +522,28 @@ function App() {
     },
   ] as const;
   const filtersActive = !!(market || from || to);
-  async function exportFile(template = false) {
+  const invalidRange = Boolean(from && to && from > to);
+  const extraFilters = !!(
+    search ||
+    registerStatus ||
+    registerTender ||
+    registerCost ||
+    registerSession
+  );
+  const latestDate = [...state.sessions, ...state.inventory]
+    .filter((s) => !market || s.market === market)
+    .reduce((last, row) => (row.date > last ? row.date : last), "");
+  const latestMonth = latestDate ? periodRange(latestDate, "month") : null;
+  const missingCosts = rows.filter(
+    (s) => s.status === "held" && totalCosts(s) === null,
+  ).length;
+  const spoiledRecords = inventory.filter((s) => s.spoiled > 0).length;
+  const clearRegisterFilters = workspace.clearFilters;
+  async function exportFile(options?: WorkbookOptions) {
     setBusy(true);
     setError("");
     try {
-      await exportWorkbook(state, mode === "demo", template);
+      await exportWorkbook(state, mode === "demo", options);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -442,14 +552,55 @@ function App() {
   }
   return (
     <div className="app-shell">
-      <aside className={"sidebar " + (navOpen ? "nav-open" : "")}>
+      {downloadResult && (
+        <div
+          className={`download-feedback ${downloadResult.success ? "" : "is-error"}`}
+          role={downloadResult.success ? "region" : "alert"}
+          aria-label={t("Download result", "下载结果")}
+          aria-live="polite"
+        >
+          <Download size={20} className="download-icon" />
+          <div>
+            <strong>
+              {downloadResult.success
+                ? t("File ready", "文件已生成")
+                : t("Download could not start", "未能开始下载")}
+            </strong>
+            <small>{downloadResult.name}</small>
+            <small>
+              {downloadResult.success
+                ? t(
+                    "Find it in your browser downloads.",
+                    "请在浏览器下载列表中查看。",
+                  )
+                : t("Please try the export again.", "请重新尝试导出。")}
+            </small>
+          </div>
+          <button
+            className="icon-btn"
+            aria-label={t("Dismiss download notice", "关闭下载提示")}
+            onClick={() => setDownloadResult(null)}
+          >
+            <X size={18} />
+          </button>
+        </div>
+      )}
+      {navOpen && (
+        <div
+          className="nav-backdrop"
+          aria-hidden="true"
+          onClick={closeNavigation}
+        />
+      )}
+      <aside
+        id="workspace-sidebar"
+        ref={sidebar}
+        className={"sidebar " + (navOpen ? "nav-open" : "")}
+      >
         <a
           className="brand"
-          href="#"
-          onClick={(e) => {
-            e.preventDefault();
-            setPage("overview");
-          }}
+          href={pageHref("overview")}
+          onClick={(event) => openPage(event, "overview")}
         >
           <span className="brand-symbol">
             <Leaf size={27} />
@@ -458,40 +609,38 @@ function App() {
             qinghe<span className="brand-sub">MARKET OPERATIONS</span>
           </span>
         </a>
+        {navOpen && (
+          <button
+            className="icon-btn nav-close"
+            type="button"
+            aria-label={t("Close navigation", "关闭导航")}
+            onClick={closeNavigation}
+          >
+            <X size={19} />
+          </button>
+        )}
         <div className="workspace-label">{t("WORKSPACE", "工作空间")}</div>
-        <nav>
-          {nav.map(({ id, icon: Icon, en, cn }, i) => (
-            <button
+        <nav aria-label={t("Workspace", "工作空间")}>
+          {nav.map(({ id, icon: Icon, en, cn }) => (
+            <a
               key={id}
-              className={page === id ? "active" : ""}
-              onClick={() => {
-                setPage(id);
-                setNavOpen(false);
-              }}
+              href={pageHref(id)}
+              aria-current={page === id ? "page" : undefined}
+              onClick={(event) => openPage(event, id)}
             >
-              <Icon size={19} />
+              <Icon size={19} aria-hidden="true" />
               <span>{t(en, cn)}</span>
-              {i === 0 && <span className="nav-dot" />}
-            </button>
+            </a>
           ))}
         </nav>
         <div className="sidebar-note">
-          <span className="tiny-leaf">
-            <Leaf size={20} />
-          </span>
-          <h3>
-            {t("Good records. Better decisions.", "记录清楚，决策有据。")}
-          </h3>
-          <p>
-            {t(
-              "A shared language for sales, food access and market-day operations.",
-              "用统一口径，理解销售、食物可及性与每场运营。",
-            )}
-          </p>
-          <button onClick={() => setPage("exchange")}>
+          <a
+            href={pageHref("exchange")}
+            onClick={(event) => openPage(event, "exchange")}
+          >
             {t("Start with your spreadsheet", "从已有表格开始")}{" "}
             <ArrowUpRight size={15} />
-          </button>
+          </a>
         </div>
         <div className="sidebar-footer">
           <span className="avatar">RC</span>
@@ -501,11 +650,14 @@ function App() {
           </div>
         </div>
       </aside>
-      <main>
+      <main inert={navOpen}>
         <header className="topbar">
           <button
             className="mobile-menu icon-btn"
-            aria-label="Open navigation"
+            ref={navToggle}
+            aria-label={t("Open navigation", "打开导航")}
+            aria-controls="workspace-sidebar"
+            aria-expanded={navOpen}
             onClick={() => setNavOpen(!navOpen)}
           >
             <Menu size={21} />
@@ -587,7 +739,7 @@ function App() {
               <div className="eyebrow">
                 {t("COMMUNITY MARKET · OPERATIONS", "社区市集 · 运营管理")}
               </div>
-              <h1>
+              <h1 ref={pageTitle} tabIndex={-1}>
                 {page === "overview"
                   ? t("Market overview", "市集运营概览")
                   : page === "sessions"
@@ -719,7 +871,7 @@ function App() {
                     <select
                       id="market-filter"
                       value={market}
-                      onChange={(e) => setMarket(e.target.value)}
+                      onChange={(e) => updateScope({ market: e.target.value })}
                     >
                       <option value="">
                         {t("All market stops", "所有点位")}
@@ -736,7 +888,11 @@ function App() {
                         aria-label="From date"
                         type="date"
                         value={from}
-                        onChange={(e) => setFrom(e.target.value)}
+                        aria-invalid={invalidRange || undefined}
+                        aria-describedby={
+                          invalidRange ? "invalid-date-range" : undefined
+                        }
+                        onChange={(e) => updateScope({ from: e.target.value })}
                       />
                     </label>
                     <span>→</span>
@@ -747,7 +903,11 @@ function App() {
                         type="date"
                         value={to}
                         min={from}
-                        onChange={(e) => setTo(e.target.value)}
+                        aria-invalid={invalidRange || undefined}
+                        aria-describedby={
+                          invalidRange ? "invalid-date-range" : undefined
+                        }
+                        onChange={(e) => updateScope({ to: e.target.value })}
                       />
                     </label>
                   </div>
@@ -758,16 +918,94 @@ function App() {
                   {filtersActive && (
                     <button
                       className="text-btn"
-                      onClick={() => {
-                        setMarket("");
-                        setFrom("");
-                        setTo("");
-                      }}
+                      onClick={() => updateScope(emptyScope)}
                     >
                       {t("Clear", "清除")}
                     </button>
                   )}
                 </div>
+              )}
+              {invalidRange &&
+                ["overview", "sessions", "inventory"].includes(page) && (
+                  <p
+                    id="invalid-date-range"
+                    className="date-range-error"
+                    role="alert"
+                  >
+                    {t(
+                      "Choose an end date on or after the start date.",
+                      "结束日期应在起始日期当天或之后。",
+                    )}
+                  </p>
+                )}
+              {["overview", "sessions", "inventory"].includes(page) && (
+                <div
+                  className="date-shortcuts"
+                  role="group"
+                  aria-label={t("Quick date selection", "快捷日期选择")}
+                >
+                  <span>{t("Quick dates", "快捷日期")}</span>
+                  <button
+                    aria-pressed={!from && !to}
+                    onClick={() => updateScope({ from: "", to: "" })}
+                  >
+                    {t("All dates", "全部日期")}
+                  </button>
+                  <button
+                    disabled={!latestDate}
+                    aria-pressed={
+                      !!latestDate && from === latestDate && to === latestDate
+                    }
+                    onClick={() =>
+                      updateScope({ from: latestDate, to: latestDate })
+                    }
+                  >
+                    {t("Latest date", "最近记录日")}
+                  </button>
+                  <button
+                    disabled={!latestMonth}
+                    aria-pressed={
+                      !!latestMonth &&
+                      from === latestMonth.from &&
+                      to === latestMonth.to
+                    }
+                    onClick={() => latestMonth && updateScope(latestMonth)}
+                  >
+                    {t("Latest month", "最近记录月")}
+                  </button>
+                  {latestDate && (
+                    <small>
+                      {t("Based on your latest record: ", "以最近记录为准：")}
+                      {latestDate}
+                    </small>
+                  )}
+                </div>
+              )}
+              {drill && (
+                <section
+                  className="drill-context"
+                  aria-label={t("Chart to records", "从图表查看记录")}
+                >
+                  <button
+                    className="btn secondary"
+                    onClick={workspace.backToChart}
+                  >
+                    <ArrowRight size={15} className="back-arrow" />
+                    {drill.fromPage === "inventory"
+                      ? t("Back to inventory chart", "返回库存图表")
+                      : t("Back to overview", "返回概览")}
+                  </button>
+                  <div>
+                    <b>{t(...drill.label)}</b>
+                    <span>
+                      {registerCount}{" "}
+                      {t(
+                        "matching records · edit or export below",
+                        "条匹配记录，可在下方编辑或导出",
+                      )}
+                    </span>
+                  </div>
+                </section>
               )}
               {["sessions", "inventory"].includes(page) && (
                 <div className="register-toolbar">
@@ -778,12 +1016,17 @@ function App() {
                       "搜索记录、商品或来源…",
                     )}
                     value={search}
-                    onChange={(e) => setSearch(e.target.value)}
+                    onChange={(e) => updateFilters({ search: e.target.value })}
                   />
                   <select
                     aria-label="Record status"
                     value={registerStatus}
-                    onChange={(e) => setRegisterStatus(e.target.value)}
+                    onChange={(e) =>
+                      updateFilters({
+                        status: e.target.value as RegisterFilters["status"],
+                        cost: "",
+                      })
+                    }
                   >
                     <option value="">{t("All records", "全部记录")}</option>
                     {page === "sessions" ? (
@@ -792,8 +1035,11 @@ function App() {
                         <option value="cancelled">
                           {t("Cancelled", "已取消")}
                         </option>
+                        <option value="complete">
+                          {t("Held · complete costs", "已开市 · 成本完整")}
+                        </option>
                         <option value="incomplete">
-                          {t("Incomplete costs", "成本未填全")}
+                          {t("Held · incomplete costs", "已开市 · 成本未填全")}
                         </option>
                       </>
                     ) : (
@@ -802,10 +1048,72 @@ function App() {
                       </option>
                     )}
                   </select>
+                  {page === "sessions" && (
+                    <>
+                      <select
+                        aria-label="Payment method filter"
+                        value={registerTender}
+                        onChange={(e) =>
+                          updateFilters({
+                            tender: e.target.value as Tender | "",
+                          })
+                        }
+                      >
+                        <option value="">
+                          {t("All payment methods", "所有支付方式")}
+                        </option>
+                        {tenders.map((x) => (
+                          <option key={x.key} value={x.key}>
+                            {x.name}
+                          </option>
+                        ))}
+                      </select>
+                      {registerStatus === "incomplete" && (
+                        <select
+                          aria-label="Missing cost category"
+                          value={registerCost}
+                          onChange={(e) =>
+                            updateFilters({ cost: e.target.value as Cost | "" })
+                          }
+                        >
+                          <option value="">
+                            {t("Any missing cost", "任一成本未填")}
+                          </option>
+                          {costKeys.map((key, i) => (
+                            <option key={key} value={key}>
+                              {t(
+                                [
+                                  "Produce consumed",
+                                  "Labor",
+                                  "Transport",
+                                  "Other costs",
+                                ][i],
+                                ["商品耗用", "人工", "运输", "其他成本"][i],
+                              )}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {registerSession && (
+                        <button
+                          className="filter-chip"
+                          onClick={() => updateFilters({ session: "" })}
+                        >
+                          {t("Session: ", "场次：")}
+                          {registerSession}
+                          <X size={13} />
+                        </button>
+                      )}
+                    </>
+                  )}
                   <select
                     aria-label="Sort records"
                     value={registerSort}
-                    onChange={(e) => setRegisterSort(e.target.value)}
+                    onChange={(e) =>
+                      updateFilters({
+                        sort: e.target.value as RegisterFilters["sort"],
+                      })
+                    }
                   >
                     <option value="date_desc">
                       {t("Newest first", "日期从新到旧")}
@@ -843,6 +1151,14 @@ function App() {
                     <Download size={15} />
                     {t("Filtered CSV", "筛选 CSV")}
                   </button>
+                  {(filtersActive || extraFilters) && (
+                    <button
+                      className="btn secondary"
+                      onClick={clearRegisterFilters}
+                    >
+                      {t("Clear filters", "清除筛选")}
+                    </button>
+                  )}
                   <button
                     className="btn secondary"
                     disabled={busy}
@@ -857,8 +1173,9 @@ function App() {
                             quotes: [],
                           },
                           mode === "demo",
-                          false,
-                          `${registerCount} filtered ${page} records; all matching rows, not just this page`,
+                          {
+                            scope: `${registerCount} filtered ${page} records across all pages`,
+                          },
                         );
                       } catch (e: any) {
                         setError(e.message);
@@ -883,6 +1200,72 @@ function App() {
                 </div>
               ) : page === "overview" ? (
                 <>
+                  <section
+                    className="workflow-actions"
+                    aria-label={t("Next actions", "下一步操作")}
+                  >
+                    <button
+                      onClick={() =>
+                        reviewRecords("sessions", {
+                          label: missingCosts
+                            ? [
+                                "Held sessions with missing costs",
+                                "待补成本的已开市场次",
+                              ]
+                            : ["Held market days", "已开市场次"],
+                          status: missingCosts ? "incomplete" : "held",
+                        })
+                      }
+                    >
+                      <NotebookPen size={20} />
+                      <span>
+                        <b>
+                          {missingCosts
+                            ? t("Complete missing costs", "补齐场次成本")
+                            : t("Review market days", "检查场次记录")}
+                        </b>
+                        <small>
+                          {missingCosts || stats.held.length}{" "}
+                          {t("records in this selection", "条记录，按当前筛选")}
+                        </small>
+                      </span>
+                      <ArrowRight size={16} />
+                    </button>
+                    <button
+                      onClick={() =>
+                        reviewRecords("inventory", {
+                          label: spoiledRecords
+                            ? ["Inventory with spoilage", "有损耗的库存记录"]
+                            : ["Inventory records", "库存记录"],
+                          status: spoiledRecords ? "spoiled" : "",
+                        })
+                      }
+                    >
+                      <PackageOpen size={20} />
+                      <span>
+                        <b>
+                          {spoiledRecords
+                            ? t("Review spoilage", "检查库存损耗")
+                            : t("Review inventory", "查看库存流水")}
+                        </b>
+                        <small>
+                          {spoiledRecords || inventory.length}{" "}
+                          {t("records in this selection", "条记录，按当前筛选")}
+                        </small>
+                      </span>
+                      <ArrowRight size={16} />
+                    </button>
+                    <button onClick={() => workspace.navigate("exchange")}>
+                      <Upload size={20} />
+                      <span>
+                        <b>{t("Import records", "导入已有表格")}</b>
+                        <small>
+                          {t("Preview → validate → save", "预览 → 校验 → 保存")}
+                        </small>
+                      </span>
+                      <ArrowRight size={16} />
+                    </button>
+                  </section>
                   <section className="metrics">
                     <Metric
                       label={t("TOTAL SALES", "销售总额")}
@@ -915,16 +1298,44 @@ function App() {
                   </section>
                   {!stats.held.length ? (
                     <Empty
-                      title={t(
-                        "Your first market day starts here.",
-                        "从第一条场次记录开始。",
-                      )}
-                      detail={t(
-                        "Log a market day or import your existing spreadsheet. Missing records are never filled with example results.",
-                        "录入一场市集，或导入已有表格。没有记录时保持空白。",
-                      )}
-                      action={() => setPage("exchange")}
-                      label={t("Import records", "导入记录")}
+                      title={
+                        state.sessions.length
+                          ? t(
+                              "No held market days in this selection.",
+                              "当前筛选没有已开市场次。",
+                            )
+                          : t(
+                              "Your first market day starts here.",
+                              "从第一条场次记录开始。",
+                            )
+                      }
+                      detail={
+                        state.sessions.length
+                          ? t(
+                              "Adjust the dates or market, or review recorded and cancelled sessions.",
+                              "调整日期或点位，或查看已登记及已取消的场次。",
+                            )
+                          : t(
+                              "Log a market day or import your existing spreadsheet. Missing records are never filled with example results.",
+                              "录入一场市集，或导入已有表格。没有记录时保持空白。",
+                            )
+                      }
+                      action={
+                        state.sessions.length
+                          ? () =>
+                              reviewRecords("sessions", {
+                                label: [
+                                  "Records in this selection",
+                                  "当前筛选的记录",
+                                ],
+                              })
+                          : () => workspace.navigate("exchange")
+                      }
+                      label={
+                        state.sessions.length
+                          ? t("Review selected records", "查看筛选内记录")
+                          : t("Import records", "导入记录")
+                      }
                     />
                   ) : (
                     <>
@@ -935,8 +1346,8 @@ function App() {
                               <h2>{t("Sales over time", "销售趋势")}</h2>
                               <p>
                                 {t(
-                                  "Net recorded sales · USD",
-                                  "记录的净销售额 · 美元",
+                                  "Select a point or a data row to review its records · USD",
+                                  "点击趋势点或数据行，查看对应场次 · 美元",
                                 )}
                               </p>
                             </div>
@@ -946,7 +1357,8 @@ function App() {
                                   <button
                                     key={p}
                                     className={period === p ? "selected" : ""}
-                                    onClick={() => setPeriod(p)}
+                                    aria-pressed={period === p}
+                                    onClick={() => workspace.setPeriod(p)}
                                   >
                                     {t(
                                       ["Day", "Week", "Month"][i],
@@ -959,12 +1371,19 @@ function App() {
                           </div>
                           <div
                             className="chart-wrap"
-                            role="img"
+                            role="group"
                             aria-label="Sales over time, US dollars"
                           >
                             <ResponsiveContainer width="100%" height={245}>
                               <AreaChart
                                 data={chart}
+                                onClick={(event) => {
+                                  if (event.activeLabel != null)
+                                    reviewPeriod(
+                                      String(event.activeLabel),
+                                      period,
+                                    );
+                                }}
                                 margin={{
                                   top: 15,
                                   right: 12,
@@ -1027,6 +1446,7 @@ function App() {
                                   strokeWidth={2.5}
                                   fill="url(#salesFill)"
                                   isAnimationActive={false}
+                                  activeDot={{ r: 6, cursor: "pointer" }}
                                 />
                               </AreaChart>
                             </ResponsiveContainer>
@@ -1040,7 +1460,15 @@ function App() {
                               "Recorded sales only. Missing days are omitted. Weeks begin Monday.",
                               "仅含已有记录；缺失日期不填零；周一为每周起点。",
                             )}
-                            <details>
+                            <details
+                              open={chartTables.sales ?? false}
+                              onToggle={(event) =>
+                                workspace.setChartTable(
+                                  "sales",
+                                  event.currentTarget.open,
+                                )
+                              }
+                            >
                               <summary>
                                 {t("View chart data", "查看图表数据")}
                               </summary>
@@ -1054,7 +1482,23 @@ function App() {
                                 <tbody>
                                   {chart.map((r) => (
                                     <tr key={r.date}>
-                                      <td>{r.date}</td>
+                                      <td>
+                                        <button
+                                          className="chart-record-link"
+                                          onClick={() =>
+                                            reviewPeriod(r.date, period)
+                                          }
+                                          aria-label={
+                                            t(
+                                              "View records for ",
+                                              "查看对应记录：",
+                                            ) + r.date
+                                          }
+                                        >
+                                          {r.date}
+                                          <ArrowUpRight size={13} />
+                                        </button>
+                                      </td>
                                       <td>{amount(r.total)}</td>
                                     </tr>
                                   ))}
@@ -1089,6 +1533,18 @@ function App() {
                                   paddingAngle={2}
                                   stroke="none"
                                   isAnimationActive={false}
+                                  onClick={(entry) => {
+                                    const key = entry.payload?.key;
+                                    if (tenderKeys.includes(key))
+                                      reviewRecords("sessions", {
+                                        label: [
+                                          "Sessions using " + entry.name,
+                                          "使用 " + entry.name + " 的场次",
+                                        ],
+                                        tender: key,
+                                        status: "held",
+                                      });
+                                  }}
                                 >
                                   {tenders
                                     .filter((x) => x.value > 0)
@@ -1108,7 +1564,26 @@ function App() {
                           </div>
                           <div className="payment-legend">
                             {tenders.map((x) => (
-                              <div key={x.key}>
+                              <button
+                                key={x.key}
+                                className="payment-record-link"
+                                disabled={!x.value}
+                                onClick={() =>
+                                  reviewRecords("sessions", {
+                                    label: [
+                                      "Sessions using " + x.name,
+                                      "使用 " + x.name + " 的场次",
+                                    ],
+                                    tender: x.key,
+                                    status: "held",
+                                  })
+                                }
+                                aria-label={
+                                  t("View ", "查看 ") +
+                                  x.name +
+                                  t(" records", " 记录")
+                                }
+                              >
                                 <span>
                                   <i style={{ background: x.color }} />
                                   {x.name}
@@ -1119,9 +1594,9 @@ function App() {
                                         1,
                                       )
                                     : "0.0"}
-                                  %
+                                  % <ArrowUpRight size={12} />
                                 </b>
-                              </div>
+                              </button>
                             ))}
                           </div>
                         </section>
@@ -1176,11 +1651,76 @@ function App() {
                                     fill={colors[i]}
                                     maxBarSize={50}
                                     isAnimationActive={false}
+                                    onClick={(entry) => {
+                                      if (entry.payload?.date)
+                                        reviewPeriod(
+                                          entry.payload.date,
+                                          "month",
+                                          k,
+                                        );
+                                    }}
+                                    cursor="pointer"
                                   />
                                 ))}
                               </BarChart>
                             </ResponsiveContainer>
                           </div>
+                          <details
+                            className="chart-data"
+                            open={chartTables.monthly ?? false}
+                            onToggle={(event) =>
+                              workspace.setChartTable(
+                                "monthly",
+                                event.currentTarget.open,
+                              )
+                            }
+                          >
+                            <summary>
+                              {t("View monthly records", "查看月度记录")}
+                            </summary>
+                            <div className="table-scroll">
+                              <table>
+                                <thead>
+                                  <tr>
+                                    <th>{t("Month", "月份")}</th>
+                                    {tenders.map((x) => (
+                                      <th key={x.key}>{x.name}</th>
+                                    ))}
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {grouped(rows, "month").map((row) => (
+                                    <tr key={row.date}>
+                                      <td>{row.date}</td>
+                                      {tenders.map((x) => (
+                                        <td key={x.key}>
+                                          <button
+                                            className="chart-record-link"
+                                            disabled={!row[x.key]}
+                                            aria-label={
+                                              t("View ", "查看 ") +
+                                              x.name +
+                                              " " +
+                                              row.date
+                                            }
+                                            onClick={() =>
+                                              reviewPeriod(
+                                                row.date,
+                                                "month",
+                                                x.key,
+                                              )
+                                            }
+                                          >
+                                            {amount(row[x.key])}
+                                          </button>
+                                        </td>
+                                      ))}
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </details>
                         </section>
                         <section className="card top-days">
                           <div className="card-head">
@@ -1198,7 +1738,14 @@ function App() {
                             .sort((a, b) => b.total - a.total)
                             .slice(0, 5)
                             .map((r, i) => (
-                              <div className="ranking" key={r.date}>
+                              <button
+                                className="ranking"
+                                key={r.date}
+                                onClick={() => reviewPeriod(r.date, "day")}
+                                aria-label={
+                                  t("View top day ", "查看高销售日 ") + r.date
+                                }
+                              >
                                 <span className="rank-number">0{i + 1}</span>
                                 <div>
                                   <b>{r.date}</b>
@@ -1213,8 +1760,10 @@ function App() {
                                     {t("sessions", "场")}
                                   </span>
                                 </div>
-                                <strong>{amount(r.total)}</strong>
-                              </div>
+                                <strong>
+                                  {amount(r.total)} <ArrowUpRight size={13} />
+                                </strong>
+                              </button>
                             ))}
                         </section>
                       </div>
@@ -1230,27 +1779,45 @@ function App() {
                             )}
                           </h3>
                           <p>
-                            {rows.filter((s) => totalCosts(s) === null).length}{" "}
+                            {missingCosts}{" "}
                             {t(
                               "sessions have incomplete costs. Complete them before interpreting contribution or funding needs. Payment assistance is already included in sales.",
                               "个场次成本未填全，补齐后才能解释场次贡献或资金缺口。援助支付已计入销售额。",
                             )}
                           </p>
                         </div>
-                        <button onClick={() => setPage("sessions")}>
+                        <button
+                          onClick={() =>
+                            reviewRecords("sessions", {
+                              label: [
+                                "Held sessions with missing costs",
+                                "待补成本的已开市场次",
+                              ],
+                              status: "incomplete",
+                            })
+                          }
+                        >
                           {t("Review records", "检查记录")}
                           <ArrowRight size={17} />
                         </button>
                       </section>
                     </>
                   )}
-                  {!!rows.length && <Insights rows={rows} t={t} />}
+                  {!!rows.length && (
+                    <Insights
+                      rows={rows}
+                      t={t}
+                      onReview={(focus) => reviewRecords("sessions", focus)}
+                    />
+                  )}
                 </>
               ) : page === "sessions" ? (
                 <section className="card records-card">
                   <div className="card-head">
                     <div>
-                      <h2>{t("Market-day register", "场次台账")}</h2>
+                      <h2 ref={registerHeading} tabIndex={-1}>
+                        {t("Market-day register", "场次台账")}
+                      </h2>
                       <p>
                         {t(
                           "Revenue belongs to the seller recorded here. These are session contributions, not organization-wide profit.",
@@ -1325,7 +1892,7 @@ function App() {
                                       onClick={() =>
                                         setRemove({
                                           kind: "sessions",
-                                          id: s.id,
+                                          record: s,
                                         })
                                       }
                                     >
@@ -1340,11 +1907,19 @@ function App() {
                     </div>
                   ) : (
                     <Empty
-                      title={t("No market days yet.", "暂无场次记录。")}
+                      title={
+                        state.sessions.length
+                          ? t("No matching market days.", "没有匹配的场次。")
+                          : t("No market days yet.", "暂无场次记录。")
+                      }
                       detail={t(
                         "Add a record or adjust your filters.",
                         "请新增记录，或调整筛选。",
                       )}
+                      action={
+                        state.sessions.length ? clearRegisterFilters : undefined
+                      }
+                      label={t("Clear filters", "清除筛选")}
                     />
                   )}
                 </section>
@@ -1359,11 +1934,38 @@ function App() {
                       )}
                     </p>
                   </div>
-                  <InventoryVisuals rows={foundInventory} t={t} />
+                  <InventoryVisuals
+                    rows={foundInventory}
+                    t={t}
+                    activeId={inventoryChartId}
+                    onSelect={workspace.setInventoryChartId}
+                    totalsOpen={chartTables.inventory ?? false}
+                    onToggleTotals={(open) =>
+                      workspace.setChartTable("inventory", open)
+                    }
+                    locked={busy || (mode === "actual" && !connected)}
+                    onEdit={(record) =>
+                      setEditor({ kind: "inventory", record })
+                    }
+                    onReviewSession={(record) =>
+                      reviewRecords("sessions", {
+                        label: [
+                          "Market day for " + record.product,
+                          record.product + " 对应的销售场次",
+                        ],
+                        market: record.market,
+                        from: record.date,
+                        to: record.date,
+                        session: record.session,
+                      })
+                    }
+                  />
                   <section className="card records-card">
                     <div className="card-head">
                       <div>
-                        <h2>{t("Stock movement register", "库存流水")}</h2>
+                        <h2 ref={registerHeading} tabIndex={-1}>
+                          {t("Stock movement register", "库存流水")}
+                        </h2>
                         <p>
                           {t(
                             "Transferred quantities are outbound. Record the receiving stop under received.",
@@ -1438,7 +2040,7 @@ function App() {
                                         onClick={() =>
                                           setRemove({
                                             kind: "inventory",
-                                            id: s.id,
+                                            record: s,
                                           })
                                         }
                                       >
@@ -1453,11 +2055,24 @@ function App() {
                       </div>
                     ) : (
                       <Empty
-                        title={t("No inventory records yet.", "暂无库存记录。")}
+                        title={
+                          state.inventory.length
+                            ? t(
+                                "No matching inventory records.",
+                                "没有匹配的库存记录。",
+                              )
+                            : t("No inventory records yet.", "暂无库存记录。")
+                        }
                         detail={t(
                           "Log measured quantities in a consistent unit.",
                           "按一致的实测单位录入商品数量。",
                         )}
+                        action={
+                          state.inventory.length
+                            ? clearRegisterFilters
+                            : undefined
+                        }
+                        label={t("Clear filters", "清除筛选")}
                       />
                     )}
                   </section>
@@ -1473,6 +2088,12 @@ function App() {
                   exportFile={exportFile}
                   mutate={mutate}
                   setError={setError}
+                  onOpenRecords={(kind) =>
+                    workspace.navigate(
+                      kind === "quotes" ? "procurement" : kind,
+                      true,
+                    )
+                  }
                 />
               ) : page === "procurement" ? (
                 <Procurement
@@ -1500,7 +2121,9 @@ function App() {
                 <select
                   aria-label="Rows per page"
                   value={pageSize}
-                  onChange={(e) => setPageSize(Number(e.target.value))}
+                  onChange={(e) =>
+                    workspace.setPageSize(Number(e.target.value))
+                  }
                 >
                   {[25, 50, 100].map((n) => (
                     <option key={n}>{n}</option>
@@ -1510,7 +2133,7 @@ function App() {
               <button
                 className="btn secondary"
                 disabled={safePage === 1}
-                onClick={() => setRegisterPage(safePage - 1)}
+                onClick={() => turnRegisterPage(safePage - 1)}
               >
                 {t("Previous", "上一页")}
               </button>
@@ -1520,7 +2143,7 @@ function App() {
               <button
                 className="btn secondary"
                 disabled={safePage === lastPage}
-                onClick={() => setRegisterPage(safePage + 1)}
+                onClick={() => turnRegisterPage(safePage + 1)}
               >
                 {t("Next", "下一页")}
               </button>
@@ -1551,44 +2174,51 @@ function App() {
           record={editor.record}
           t={t}
           busy={busy}
-          saveError={error}
-          close={() => !busy && setEditor(null)}
-          save={(r) => mutate("records/" + editor.kind, { record: r })}
+          conflict={
+            mode === "actual"
+              ? recordConflict(actual, editor.kind, editor.record)
+              : null
+          }
+          suggestions={state}
+          defaults={{ market, date: from && from === to ? from : today() }}
+          close={() => setEditor(null)}
+          save={async (record) => {
+            const result = await mutate({
+              type: "save",
+              kind: editor.kind,
+              record,
+              original: editor.record,
+            });
+            if (result.ok) setEditor(null);
+            return result;
+          }}
         />
       )}
       {remove && (
-        <Modal
+        <DeleteRecordDialog
           title={t("Delete this record?", "删除这条记录？")}
-          close={() => !busy && setRemove(null)}
-        >
-          <p>
-            {t(
-              "Export a backup first if you may need this record later.",
-              "如果后续还需此记录，请先导出备份。",
-            )}
-          </p>
-          <div className="modal-actions">
-            <button
-              className="btn secondary"
-              disabled={busy}
-              onClick={() => setRemove(null)}
-            >
-              {t("Keep record", "保留")}
-            </button>
-            <button
-              className="btn danger"
-              disabled={busy}
-              onClick={() =>
-                mutate(
-                  "delete/" + remove.kind + "/" + encodeURIComponent(remove.id),
-                  {},
-                )
-              }
-            >
-              {t("Delete record", "删除记录")}
-            </button>
-          </div>
-        </Modal>
+          description={t(
+            "Export a backup first if you may need this record later.",
+            "如果后续还需此记录，请先导出备份。",
+          )}
+          keepLabel={t("Keep record", "保留")}
+          confirmLabel={t("Delete record", "删除记录")}
+          close={() => setRemove(null)}
+          busy={busy}
+          conflict={
+            mode === "actual"
+              ? recordConflict(actual, remove.kind, remove.record)
+              : null
+          }
+          remove={() =>
+            mutate({
+              type: "delete",
+              kind: remove.kind,
+              original: remove.record,
+            })
+          }
+          t={t}
+        />
       )}
     </div>
   );
@@ -1637,97 +2267,104 @@ function Empty({
     </div>
   );
 }
-function Modal({
-  title,
-  children,
-  close,
-}: {
-  title: string;
-  children: React.ReactNode;
-  close: () => void;
-}) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const old = document.activeElement as HTMLElement;
-    const focus = () =>
-      Array.from(
-        ref.current?.querySelectorAll<HTMLElement>(
-          'button,input,select,textarea,[tabindex="0"]',
-        ) ?? [],
-      ).filter((e) => !e.hasAttribute("disabled"));
-    focus()[0]?.focus();
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== "Tab") return;
-      const all = focus();
-      const first = all[0],
-        last = all[all.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last?.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first?.focus();
-      }
-    };
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    document.addEventListener("keydown", key);
-    return () => {
-      document.body.style.overflow = overflow;
-      document.removeEventListener("keydown", key);
-      old?.focus();
-    };
-  }, []);
-  return (
-    <div
-      className="modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) close();
-      }}
-    >
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        ref={ref}
-      >
-        <div className="modal-head">
-          <h2>{title}</h2>
-          <button
-            className="icon-btn"
-            aria-label="Close dialog"
-            onClick={close}
-          >
-            <X size={21} />
-          </button>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
-}
 function Editor({
   kind,
   record,
   t,
   busy,
-  saveError,
+  conflict,
   close,
   save,
+  suggestions,
+  defaults,
 }: {
   kind: "sessions" | "inventory";
   record?: Session | Inventory;
   t: (a: string, b: string) => string;
   busy: boolean;
-  saveError: string;
+  conflict: RecordConflict | null;
   close: () => void;
-  save: (r: Session | Inventory) => Promise<boolean>;
+  save: (r: Session | Inventory) => Promise<WriteResult>;
+  suggestions: Dataset;
+  defaults: { market: string; date: string };
 }) {
   const [error, setError] = useState("");
   const form = useRef<HTMLFormElement>(null);
   const isSession = kind === "sessions";
   const r = record as any;
+  const listId = React.useId();
+  const [values, setValues] = useState<Record<string, string>>({});
+  const readValues = () => {
+    if (form.current)
+      setValues(
+        Object.fromEntries(new FormData(form.current)) as Record<
+          string,
+          string
+        >,
+      );
+  };
+  React.useLayoutEffect(readValues, []);
+  const lists: Record<string, string[]> = {
+    market: [
+      ...new Set(
+        [...suggestions.sessions, ...suggestions.inventory].map(
+          (row) => row.market,
+        ),
+      ),
+    ],
+    session: [
+      ...new Set(
+        [...suggestions.sessions, ...suggestions.inventory].map(
+          (row) => row.session,
+        ),
+      ),
+    ],
+    product: [...new Set(suggestions.inventory.map((row) => row.product))],
+    unit: [...new Set(suggestions.inventory.map((row) => row.unit))],
+  };
+  const quantity = (key: string) =>
+    values[key]?.trim() &&
+    Number.isFinite(Number(values[key])) &&
+    Number(values[key]) >= 0
+      ? Number(values[key])
+      : null;
+  const stockKeys = [
+    "opening",
+    "received",
+    "sold",
+    "donated",
+    "spoiled",
+    "transferred",
+  ];
+  const stockValues = stockKeys.map(quantity);
+  const expectedClosing = stockValues.every((value) => value !== null)
+    ? Number(
+        (
+          stockValues[0]! +
+          stockValues[1]! -
+          stockValues.slice(2).reduce<number>((sum, value) => sum + value!, 0)
+        ).toFixed(8),
+      )
+    : null;
+  const closing = quantity("closing");
+  const difference =
+    expectedClosing !== null && closing !== null
+      ? Number((closing - expectedClosing).toFixed(8))
+      : null;
+  const paymentValues = tenderKeys.map((key) => {
+    try {
+      return centsFrom(values[key]);
+    } catch {
+      return null;
+    }
+  });
+  const paymentsEntered = paymentValues.filter(
+    (value) => value !== null,
+  ).length;
+  const paymentTotal = paymentValues.reduce<number>(
+    (sum, value) => sum + (value ?? 0),
+    0,
+  );
   function field(
     name: string,
     label: string,
@@ -1745,17 +2382,30 @@ function Editor({
         <input
           name={name}
           type={opts.type ?? "text"}
-          defaultValue={opts.value ?? r?.[name] ?? ""}
+          defaultValue={
+            opts.value ??
+            r?.[name] ??
+            (name === "market" ? defaults.market : "")
+          }
           required={opts.required ?? true}
           step={opts.step}
           min={opts.type === "number" ? "0" : undefined}
           placeholder={opts.placeholder}
+          inputMode={
+            opts.type === "number"
+              ? opts.step === "1"
+                ? "numeric"
+                : "decimal"
+              : undefined
+          }
+          list={lists[name]?.length ? `${listId}-${name}` : undefined}
         />
       </label>
     );
   }
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (busy || conflict) return;
     setError("");
     const f = new FormData(e.currentTarget);
     const v = (k: string) => String(f.get(k) ?? "").trim();
@@ -1800,7 +2450,8 @@ function Editor({
             ].map((k) => [k, Number(v(k))]),
           ),
         });
-      await save(result);
+      const outcome = await save(result);
+      if (!outcome.ok) setError(outcome.message);
     } catch (e: any) {
       setError(
         e.issues
@@ -1823,13 +2474,23 @@ function Editor({
             )
       }
       close={close}
+      busy={busy}
+      t={t}
+      protectChanges
     >
-      <form onSubmit={submit} ref={form}>
+      <form onSubmit={submit} ref={form} onInput={readValues}>
+        {Object.entries(lists).map(([key, options]) => (
+          <datalist id={`${listId}-${key}`} key={key}>
+            {options.map((value) => (
+              <option key={value} value={value} />
+            ))}
+          </datalist>
+        ))}
         <fieldset disabled={busy}>
           <div className="form-grid">
             {field("date", t("Market date", "开市日期"), {
               type: "date",
-              value: r?.date ?? today(),
+              value: r?.date ?? defaults.date,
             })}
             {field("market", t("Market / stop name", "市集 / 点位名称"))}
             {field(
@@ -1880,6 +2541,7 @@ function Editor({
                       ) as HTMLInputElement;
                       if (!el.value) el.value = "0";
                     }
+                    readValues();
                   }}
                 >
                   {t(
@@ -1914,6 +2576,19 @@ function Editor({
                     },
                   ),
                 )}
+              </div>
+              <div className="entry-preview" aria-live="polite">
+                <span>
+                  {t("Payments entered", "已填支付金额")}
+                  <strong>{money(paymentTotal)}</strong>
+                </span>
+                <small>
+                  {paymentsEntered} /{" "}
+                  {t(
+                    "6 payment fields confirmed. Blank fields are still unknown.",
+                    "6 项支付字段已填写；空白仍为未知。",
+                  )}
+                </small>
               </div>
               <h3 className="form-section-title">
                 {t("Session costs · USD", "场次成本 · 美元")}
@@ -1983,6 +2658,52 @@ function Editor({
                   ),
                 )}
               </div>
+              <div
+                className={`entry-preview ${difference !== null && Math.abs(difference) >= 0.00001 ? "needs-attention" : ""}`}
+                aria-live="polite"
+              >
+                <span>
+                  {t("Expected closing stock", "按收发计算的期末库存")}
+                  <strong>
+                    {expectedClosing ?? "—"} {values.unit}
+                  </strong>
+                </span>
+                <small>
+                  {expectedClosing === null
+                    ? t(
+                        "Fill the other six quantities to calculate closing stock.",
+                        "填齐前六项数量，即可计算期末库存。",
+                      )
+                    : expectedClosing < 0
+                      ? t(
+                          "Outflows exceed available stock. Check the entered quantities.",
+                          "出库合计超过可用库存，请核对数量。",
+                        )
+                      : difference === null
+                        ? t(
+                            "Enter the measured closing stock, or use the calculated quantity.",
+                            "填写实测期末库存，或使用计算数量。",
+                          )
+                        : Math.abs(difference) < 0.00001
+                          ? t("Stock balances.", "库存已平衡。")
+                          : `${t("Difference: ", "差额：")}${difference} ${values.unit ?? ""}`}
+                </small>
+                <button
+                  className="btn secondary"
+                  type="button"
+                  disabled={expectedClosing === null || expectedClosing < 0}
+                  onClick={() => {
+                    (
+                      form.current!.elements.namedItem(
+                        "closing",
+                      ) as HTMLInputElement
+                    ).value = String(expectedClosing);
+                    readValues();
+                  }}
+                >
+                  {t("Use calculated closing", "填入计算期末量")}
+                </button>
+              </div>
             </>
           )}
           {field(
@@ -2002,16 +2723,16 @@ function Editor({
             {t("Notes (optional)", "备注（选填）")}
             <textarea name="notes" defaultValue={r?.notes ?? ""} rows={2} />
           </label>
-          {(error || saveError) && (
-            <div className="alert error" role="alert">
-              {error || saveError}
-            </div>
-          )}
+          <RecordFeedback message={error} conflict={conflict} t={t} />
           <div className="modal-actions">
-            <button type="button" className="btn secondary" onClick={close}>
+            <button type="button" className="btn secondary" data-dialog-dismiss>
               {t("Cancel", "取消")}
             </button>
-            <button className="btn primary" type="submit">
+            <button
+              className="btn primary"
+              type="submit"
+              disabled={Boolean(conflict)}
+            >
               {busy ? t("Saving…", "保存中…") : t("Save record", "保存记录")}
               <Check size={16} />
             </button>

@@ -1,0 +1,309 @@
+.exchange-grid {
+  --exchange-inset: 24px;
+  --exchange-ink: #244d3d;
+  --exchange-muted: #516857;
+  --exchange-line: #dbe6d8;
+  align-items: start;
+}
+
+.exchange-grid .card-head p,
+.exchange-grid .form-help,
+.exchange-grid .export-buttons small {
+  color: var(--exchange-muted);
+  font-size: 12px;
+}
+
+.exchange-grid .upload-zone {
+  margin-inline: var(--exchange-inset);
+  min-height: 164px;
+  gap: 7px;
+  padding: 16px;
+  text-align: center;
+  color: var(--exchange-ink);
+}
+
+.exchange-grid .upload-zone.has-file {
+  min-height: 110px;
+}
+
+.exchange-grid .upload-zone:hover {
+  background: #eef6e9;
+  border-color: #699475;
+}
+
+.exchange-grid .upload-zone .upload-icon,
+.exchange-grid .file-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: #e7f0e3;
+  color: #376548;
+}
+
+.exchange-grid .upload-zone b {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.exchange-grid .upload-zone span {
+  font-size: 12px;
+  color: var(--exchange-muted);
+}
+
+.exchange-grid .import-file-summary {
+  margin: 14px var(--exchange-inset);
+  padding: 12px 14px;
+  border: 1px solid var(--exchange-line);
+  border-radius: 8px;
+  color: var(--exchange-ink);
+}
+
+.import-file-summary > svg {
+  flex-shrink: 0;
+}
+
+.import-file-summary > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.import-file-summary small {
+  display: block;
+  margin-top: 3px;
+  color: var(--exchange-muted);
+}
+
+.exchange-grid .import-merge-help {
+  margin-inline: var(--exchange-inset);
+}
+
+.exchange-grid .batch-import,
+.manual-import {
+  margin: 16px var(--exchange-inset);
+  padding: 14px;
+  border: 1px solid var(--exchange-line);
+  border-radius: 10px;
+}
+
+.exchange-grid .batch-import {
+  background: #f3f8ef;
+}
+
+.exchange-grid .batch-import h3 {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--exchange-ink);
+}
+
+.import-sheet-list {
+  list-style: none;
+  margin: 10px 0 12px;
+  padding: 0;
+}
+
+.import-sheet-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--exchange-line);
+  overflow-wrap: anywhere;
+}
+
+.import-sheet-list small,
+.excluded-sheets {
+  color: var(--exchange-muted);
+  font-size: 12px;
+}
+
+.excluded-sheets {
+  margin: 0 0 14px;
+}
+
+.excluded-sheets p {
+  margin-top: 6px;
+}
+
+.manual-import > summary,
+.excluded-sheets > summary {
+  cursor: pointer;
+}
+
+.manual-import > summary {
+  color: var(--exchange-ink);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.manual-import-fields {
+  min-inline-size: 0;
+  margin: 14px 0 0;
+  border: 0;
+  padding: 0;
+}
+
+.manual-import-fields .source-preview,
+.manual-import-fields .mapping-progress,
+.manual-import-fields .mapping-list {
+  margin-inline: 0;
+}
+
+.manual-import-fields .source-preview table {
+  width: max-content;
+  min-width: 100%;
+}
+
+.manual-import-fields .source-preview th:first-child {
+  white-space: nowrap;
+}
+
+.manual-import-fields .mapping-list label,
+.manual-import-fields .mapping-list select,
+.manual-import-fields .check-label {
+  font-size: 12px;
+}
+
+.manual-import-fields .mapping-list select {
+  min-height: 36px;
+}
+
+.manual-import-fields .mapping-list small {
+  color: var(--exchange-muted);
+  font-size: 11px;
+}
+
+.exchange-grid .export-buttons > button {
+  min-height: 68px;
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--exchange-line);
+  border-radius: 9px;
+  color: var(--exchange-ink);
+}
+
+.exchange-grid .export-buttons > button:hover:not(:disabled) {
+  background: #f3f8ef;
+  border-color: #9ab199;
+}
+
+.exchange-grid .export-buttons > button > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+
+.exchange-grid .export-buttons b {
+  font-size: 14px;
+}
+
+.exchange-grid .workbook-contents {
+  margin-bottom: 8px;
+  color: var(--exchange-muted);
+  font-size: 12px;
+}
+
+.exchange-grid .workbook-contents select {
+  min-height: 42px;
+  font-size: 13px;
+}
+
+.exchange-grid .preview-box {
+  margin-inline: var(--exchange-inset);
+  padding: 16px;
+  border: 1px solid var(--exchange-line);
+  border-radius: 10px;
+  background: #f8faf6;
+}
+
+.exchange-grid .preview-box h3,
+.exchange-grid .preview-box p {
+  color: var(--exchange-ink);
+  overflow-wrap: anywhere;
+}
+
+.exchange-grid .preview-box > .btn {
+  margin-top: 16px;
+}
+
+.preview-kinds {
+  min-inline-size: 0;
+  padding: 0;
+  margin: 0 0 12px;
+  border: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.preview-kinds legend {
+  margin-bottom: 8px;
+  color: var(--exchange-muted);
+}
+
+.preview-kinds label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 1px solid var(--exchange-line);
+  border-radius: 7px;
+  background: white;
+  color: var(--exchange-ink);
+  cursor: pointer;
+}
+
+.preview-kinds label:has(:checked) {
+  border-color: #85a988;
+  background: #e8f2e6;
+}
+
+.preview-kinds input {
+  accent-color: var(--exchange-ink);
+}
+
+.preview-box table {
+  background: white;
+  min-width: 100%;
+}
+
+.preview-box td {
+  font-size: 12px;
+}
+
+.preview-box td:first-child {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-pages {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: 8px;
+  margin-top: 10px;
+  color: var(--exchange-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.exchange-grid .guide-card p {
+  color: var(--exchange-muted);
+}
+
+@media (max-width: 620px) {
+  .exchange-grid {
+    --exchange-inset: 16px;
+  }
+  .exchange-grid .btn,
+  .exchange-grid .text-btn,
+  .preview-kinds label {
+    min-height: 44px;
+  }
+}

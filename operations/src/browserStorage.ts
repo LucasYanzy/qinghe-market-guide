@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { StaleRecordsError } from "./recordWrites.ts";
 import {
   datasetSchema,
   sessionSchema,
@@ -38,8 +39,7 @@ export function writeBrowserRecords(
   revision: number,
 ) {
   const current = readBrowserRecords(storage);
-  if (revision !== current.revision)
-    throw new Error("Records changed in another tab. Refresh before saving.");
+  if (revision !== current.revision) throw new StaleRecordsError();
   let data: Dataset = {
     sessions: [...current.sessions],
     inventory: [...current.inventory],

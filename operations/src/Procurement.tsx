@@ -27,6 +27,14 @@ import {
   type ProcurementInputs,
 } from "../shared/analytics.ts";
 import { today, download, delimited, exportDelimited, checkFile } from "./data";
+import { Dialog } from "./Dialog";
+import { DeleteRecordDialog, RecordFeedback } from "./RecordFeedback";
+import {
+  recordConflict,
+  type RecordConflict,
+  type WriteRecords,
+  type WriteResult,
+} from "./recordWrites";
 type T = (a: string, b: string) => string;
 const usd = (v: number | null) =>
   v == null
@@ -52,7 +60,7 @@ export function Procurement({
   t: T;
   busy: boolean;
   connected: boolean;
-  mutate: (a: string, p: any) => Promise<boolean>;
+  mutate: WriteRecords;
 }) {
   const [group, setGroup] = useState(""),
     [quoteId, setQuoteId] = useState(""),
@@ -315,7 +323,10 @@ export function Procurement({
                 </thead>
                 <tbody>
                   {comparable.map((r) => (
-                    <tr key={r.id}>
+                    <tr
+                      key={r.id}
+                      className={q?.id === r.id ? "selected-quote-row" : ""}
+                    >
                       <td>
                         <b>{r.supplier}</b>
                         <span>{r.date}</span>
@@ -332,6 +343,28 @@ export function Procurement({
                       <td className="source-cell">{r.source_ref}</td>
                       <td>
                         <div className="row-actions">
+                          <button
+                            className="use-quote"
+                            aria-label={
+                              t("Compare quote from ", "比较该报价：") +
+                              r.supplier
+                            }
+                            aria-pressed={q?.id === r.id}
+                            onClick={() => {
+                              setQuoteId(r.id);
+                              document
+                                .getElementById("quote-comparison")
+                                ?.focus({ preventScroll: true });
+                              document
+                                .getElementById("quote-comparison")
+                                ?.scrollIntoView({
+                                  block: "start",
+                                  behavior: "smooth",
+                                });
+                            }}
+                          >
+                            {t("Compare", "比较")}
+                          </button>
                           <button
                             aria-label={"Edit quote " + r.supplier}
                             disabled={locked}
@@ -362,49 +395,44 @@ export function Procurement({
           quote={edit}
           t={t}
           busy={locked}
+          conflict={
+            mode === "actual"
+              ? recordConflict(state, "quotes", edit ?? undefined)
+              : null
+          }
           close={() => setEdit(undefined)}
           save={async (r) => {
-            const ok = await mutate("records/quotes", { record: r });
-            if (ok) {
+            const result = await mutate({
+              type: "save",
+              kind: "quotes",
+              record: r,
+              original: edit ?? undefined,
+            });
+            if (result.ok) {
               setEdit(undefined);
               setGroup(quoteGroup(r));
               setQuoteId(r.id);
             }
-            return ok;
+            return result;
           }}
         />
       )}
       {remove && (
-        <section className="card delete-quote">
-          <p>
-            {t("Delete quote from", "删除报价：")} {remove.supplier} ·{" "}
-            {remove.date}?
-          </p>
-          <div className="button-row">
-            <button
-              className="btn secondary"
-              disabled={locked}
-              onClick={() => setRemove(null)}
-            >
-              {t("Keep quote", "保留报价")}
-            </button>
-            <button
-              className="btn danger"
-              disabled={locked}
-              onClick={async () => {
-                if (
-                  await mutate(
-                    "delete/quotes/" + encodeURIComponent(remove.id),
-                    {},
-                  )
-                )
-                  setRemove(null);
-              }}
-            >
-              {t("Delete quote", "确认删除报价")}
-            </button>
-          </div>
-        </section>
+        <DeleteRecordDialog
+          title={t("Delete this supplier quote?", "删除这条供应商报价？")}
+          description={remove.supplier + " · " + remove.date}
+          confirmLabel={t("Delete quote", "确认删除报价")}
+          keepLabel={t("Keep quote", "保留报价")}
+          busy={locked}
+          conflict={
+            mode === "actual" ? recordConflict(state, "quotes", remove) : null
+          }
+          close={() => setRemove(null)}
+          remove={() =>
+            mutate({ type: "delete", kind: "quotes", original: remove })
+          }
+          t={t}
+        />
       )}
       <div className="procurement-grid">
         <section className="card">
@@ -506,26 +534,53 @@ export function Procurement({
             )}
           </p>
         </section>
-        <section className="card">
+        <section
+          className="card"
+          id="quote-comparison"
+          tabIndex={-1}
+          aria-labelledby="quote-comparison-title"
+        >
           <div className="card-head">
             <div>
-              <h2>{t("Delivered cost comparison", "采购到岸成本比较")}</h2>
+              <h2 id="quote-comparison-title">
+                {t("Delivered cost comparison", "采购到岸成本比较")}
+              </h2>
               <p>
                 {t(
-                  "Whole packs, minimum orders and usable yield included.",
-                  "已纳入整包、最低订单及可用率。",
+                  "Select a bar or a quote below. Whole packs, minimum orders and usable yield included.",
+                  "点击柱条或下方报价即可切换；已纳入整包、最低订单及可用率。",
                 )}
               </p>
             </div>
           </div>
           {results.some((r) => r.result) ? (
             <>
-              <div role="img" aria-label="Supplier delivered cost">
+              {q && result && (
+                <div className="selected-quote-summary" aria-live="polite">
+                  <b>
+                    {t("Selected quote: ", "当前报价：")}
+                    {q.supplier} · {q.date} · {q.pack_size} {q.unit} /{" "}
+                    {t("pack", "包")}
+                  </b>
+                  <span>
+                    {usd(result.delivered)} {t("delivered total", "到岸总额")} ·{" "}
+                    {usd(result.effective)} / {q.unit}
+                  </span>
+                  <a href="#procurement-results">
+                    {t(
+                      "View this quote’s scenario results ↓",
+                      "查看该报价的测算结果 ↓",
+                    )}
+                  </a>
+                </div>
+              )}
+              <div role="group" aria-label="Supplier delivered cost">
                 <ResponsiveContainer width="100%" height={230}>
                   <BarChart
                     data={results
                       .filter((r) => r.result)
                       .map(({ quote, result: r }) => ({
+                        quoteId: quote.id,
                         supplier:
                           quote.supplier +
                           " · " +
@@ -556,6 +611,11 @@ export function Procurement({
                       name={t("Goods", "货值")}
                       stackId="a"
                       fill="#315c48"
+                      onClick={(entry) => {
+                        if (entry.payload?.quoteId)
+                          setQuoteId(entry.payload.quoteId);
+                      }}
+                      cursor="pointer"
                     />
                     <Bar
                       isAnimationActive={false}
@@ -563,6 +623,11 @@ export function Procurement({
                       name={t("Handling", "处理费")}
                       stackId="a"
                       fill="#94b29d"
+                      onClick={(entry) => {
+                        if (entry.payload?.quoteId)
+                          setQuoteId(entry.payload.quoteId);
+                      }}
+                      cursor="pointer"
                     />
                     <Bar
                       isAnimationActive={false}
@@ -570,6 +635,11 @@ export function Procurement({
                       name={t("Delivery", "配送费")}
                       stackId="a"
                       fill="#db9c46"
+                      onClick={(entry) => {
+                        if (entry.payload?.quoteId)
+                          setQuoteId(entry.payload.quoteId);
+                      }}
+                      cursor="pointer"
                     />
                   </BarChart>
                 </ResponsiveContainer>
@@ -592,7 +662,12 @@ export function Procurement({
                   </thead>
                   <tbody>
                     {results.map(({ quote, result: r, error }) => (
-                      <tr key={quote.id}>
+                      <tr
+                        key={quote.id}
+                        className={
+                          q?.id === quote.id ? "selected-quote-row" : ""
+                        }
+                      >
                         <td>
                           <label className="radio-label">
                             <input
@@ -652,7 +727,10 @@ export function Procurement({
       </div>
       {q && result && valid.success && (
         <>
-          <section className="metrics procurement-metrics">
+          <section
+            className="metrics procurement-metrics"
+            id="procurement-results"
+          >
             {[
               [
                 t("ORDER SIZE", "订货量"),
@@ -917,12 +995,14 @@ function QuoteForm({
   busy,
   close,
   save,
+  conflict,
 }: {
   quote: Quote | null;
   t: T;
   busy: boolean;
   close: () => void;
-  save: (q: Quote) => Promise<boolean>;
+  save: (q: Quote) => Promise<WriteResult>;
+  conflict: RecordConflict | null;
 }) {
   const [error, setError] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
@@ -945,117 +1025,146 @@ function QuoteForm({
     ["source_ref", "Quote source", "报价来源", "text"],
   ] as const;
   return (
-    <section className="card quote-editor">
-      <div className="card-head">
-        <h2>
-          {quote
-            ? t("Edit supplier quote", "编辑供应商报价")
-            : t("New supplier quote", "新增供应商报价")}
-        </h2>
-      </div>
-      <form
-        ref={formRef}
-        onSubmit={async (e) => {
-          e.preventDefault();
-          setError("");
-          try {
-            const f = new FormData(e.currentTarget),
-              r: any = {
-                id: quote?.id ?? crypto.randomUUID(),
-                notes: String(f.get("notes") ?? ""),
-              };
-            for (const [key, , , type] of fields) {
-              const v = String(f.get(key) ?? "");
-              r[key] =
-                type === "money"
-                  ? centsFrom(v)
-                  : type === "number"
-                    ? v === ""
-                      ? undefined
-                      : Number(v)
-                    : v;
-            }
-            const parsed = quoteSchema.parse(r);
-            if (parsed.pack_price === 0 && parsed.minimum_order > 0)
-              throw new Error(
-                t(
-                  "Zero-price goods cannot meet a positive order minimum.",
-                  "零价格商品无法满足正数最低货值。",
-                ),
+    <Dialog
+      title={
+        quote
+          ? t("Edit supplier quote", "编辑供应商报价")
+          : t("New supplier quote", "新增供应商报价")
+      }
+      close={close}
+      busy={busy}
+      t={t}
+      protectChanges
+    >
+      <section className="quote-editor">
+        <div className="card-head">
+          <h2>
+            {quote
+              ? t("Edit supplier quote", "编辑供应商报价")
+              : t("New supplier quote", "新增供应商报价")}
+          </h2>
+        </div>
+        <form
+          ref={formRef}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (busy || conflict) return;
+            setError("");
+            try {
+              const f = new FormData(e.currentTarget),
+                r: any = {
+                  id: quote?.id ?? crypto.randomUUID(),
+                  notes: String(f.get("notes") ?? ""),
+                };
+              for (const [key, , , type] of fields) {
+                const v = String(f.get(key) ?? "");
+                r[key] =
+                  type === "money"
+                    ? centsFrom(v)
+                    : type === "number"
+                      ? v === ""
+                        ? undefined
+                        : Number(v)
+                      : v;
+              }
+              const parsed = quoteSchema.parse(r);
+              if (parsed.pack_price === 0 && parsed.minimum_order > 0)
+                throw new Error(
+                  t(
+                    "Zero-price goods cannot meet a positive order minimum.",
+                    "零价格商品无法满足正数最低货值。",
+                  ),
+                );
+              const outcome = await save(parsed);
+              if (!outcome.ok) setError(outcome.message);
+            } catch (e: any) {
+              setError(
+                e.issues
+                  ?.map((i: any) => i.path.join(".") + ": " + i.message)
+                  .join("; ") ?? e.message,
               );
-            await save(parsed);
-          } catch (e: any) {
-            setError(
-              e.issues
-                ?.map((i: any) => i.path.join(".") + ": " + i.message)
-                .join("; ") ?? e.message,
-            );
-          }
-        }}
-      >
-        <fieldset disabled={busy}>
-          <div className="form-grid">
-            {fields.map(([key, en, cn, type]) => (
-              <label className="field" key={key}>
-                {t(en, cn)}
-                <input
-                  aria-label={en}
-                  name={key}
-                  required
-                  type={type === "money" ? "number" : type}
-                  min={
-                    type === "money" || type === "number"
-                      ? key === "pack_size" || key === "yield_pct"
-                        ? ".00001"
-                        : "0"
-                      : undefined
-                  }
-                  max={key === "yield_pct" ? 100 : undefined}
-                  step={
-                    type === "money" ? ".01" : key === "lead_days" ? "1" : "any"
-                  }
-                  defaultValue={
-                    quote
-                      ? type === "money"
-                        ? Number(quote[key]) / 100
-                        : String(quote[key])
-                      : key === "date"
-                        ? today()
-                        : ""
-                  }
-                />
-              </label>
-            ))}
-          </div>
-          <label className="field">
-            {t("Notes", "备注")}
-            <textarea
-              name="notes"
-              defaultValue={quote?.notes ?? ""}
-              maxLength={2000}
-            />
-          </label>
-          <p className="form-help">
-            {t(
-              "Use the exact same unit and specification for comparable offers. Minimum excludes fees. Confirm 0 for waived fees; never substitute blank for a known zero.",
-              "可比报价请填写完全一致的单位与规格。最低订单不含费用，免收费用须明确填 0。",
-            )}
-          </p>
-          {error && (
-            <p className="form-error" role="alert">
-              {error}
+            }
+          }}
+        >
+          <fieldset disabled={busy}>
+            <div className="form-grid">
+              {fields.map(([key, en, cn, type]) => (
+                <label className="field" key={key}>
+                  {t(en, cn)}
+                  <input
+                    aria-label={en}
+                    name={key}
+                    inputMode={
+                      type === "money" || type === "number"
+                        ? key === "lead_days"
+                          ? "numeric"
+                          : "decimal"
+                        : undefined
+                    }
+                    required
+                    type={type === "money" ? "number" : type}
+                    min={
+                      type === "money" || type === "number"
+                        ? key === "pack_size" || key === "yield_pct"
+                          ? ".00001"
+                          : "0"
+                        : undefined
+                    }
+                    max={key === "yield_pct" ? 100 : undefined}
+                    step={
+                      type === "money"
+                        ? ".01"
+                        : key === "lead_days"
+                          ? "1"
+                          : "any"
+                    }
+                    defaultValue={
+                      quote
+                        ? type === "money"
+                          ? Number(quote[key]) / 100
+                          : String(quote[key])
+                        : key === "date"
+                          ? today()
+                          : ""
+                    }
+                  />
+                </label>
+              ))}
+            </div>
+            <label className="field">
+              {t("Notes", "备注")}
+              <textarea
+                name="notes"
+                defaultValue={quote?.notes ?? ""}
+                maxLength={2000}
+              />
+            </label>
+            <p className="form-help">
+              {t(
+                "Use the exact same unit and specification for comparable offers. Minimum excludes fees. Confirm 0 for waived fees; never substitute blank for a known zero.",
+                "可比报价请填写完全一致的单位与规格。最低订单不含费用，免收费用须明确填 0。",
+              )}
             </p>
-          )}
-          <div className="button-row">
-            <button type="button" className="btn secondary" onClick={close}>
-              {t("Cancel", "取消")}
-            </button>
-            <button className="btn primary" type="submit">
-              {t("Save quote", "保存报价")}
-            </button>
-          </div>
-        </fieldset>
-      </form>
-    </section>
+            <RecordFeedback message={error} conflict={conflict} t={t} />
+            <div className="button-row modal-actions">
+              <button
+                type="button"
+                className="btn secondary"
+                data-dialog-dismiss
+              >
+                {t("Cancel", "取消")}
+              </button>
+              <button
+                className="btn primary"
+                type="submit"
+                disabled={Boolean(conflict)}
+              >
+                {t("Save quote", "保存报价")}
+              </button>
+            </div>
+          </fieldset>
+        </form>
+      </section>
+    </Dialog>
   );
 }

@@ -145,9 +145,7 @@ p {
   flex-direction: column;
   gap: 7px;
 }
-.sidebar nav button {
-  background: none;
-  border: 0;
+.sidebar nav a {
   display: flex;
   align-items: center;
   gap: 13px;
@@ -157,56 +155,36 @@ p {
   border-radius: 7px;
   font-size: 12px;
   white-space: nowrap;
+  text-decoration: none;
 }
-.sidebar nav button.active {
+.sidebar nav a[aria-current="page"] {
   color: #214d40;
   background: #eaf0e5;
   font-weight: 600;
 }
-.sidebar nav button:hover {
+.sidebar nav a:hover {
   background: #edf1e8;
-}
-.nav-dot {
-  margin-left: auto;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #487652;
 }
 .sidebar-note {
   margin: auto 2px 26px;
   background: #f0f2e8;
   border: 1px solid #e8ecdf;
-  padding: 19px 16px 15px;
+  padding: 14px 16px;
   border-radius: 9px;
 }
-.tiny-leaf {
-  display: block;
-  color: #5d7c57;
-  margin-bottom: 14px;
-}
-.sidebar-note h3 {
-  font-family: Georgia, serif;
-  font-size: 16px;
-  line-height: 1.45;
-  font-weight: 400;
-}
-.sidebar-note p {
+.sidebar-note a {
   font-size: 11px;
-  color: #828d7b;
-  margin-top: 8px;
-  line-height: 1.8;
-}
-.sidebar-note button {
-  border: 0;
-  border-top: 1px solid #dfe5d6;
-  margin-top: 18px;
-  padding: 12px 0 0;
-  background: none;
-  font-size: 10px;
   display: flex;
   align-items: center;
   gap: 7px;
+  text-decoration: none;
+}
+.sidebar-note a:hover {
+  text-decoration: underline;
+}
+.nav-backdrop,
+.nav-close {
+  display: none;
 }
 .sidebar-footer {
   display: flex;
@@ -1546,11 +1524,27 @@ html[lang="zh-CN"] .metric > span {
 @media (max-width: 650px) {
   .sidebar {
     transform: translateX(-100%);
+    visibility: hidden;
     width: 240px;
+    overflow-y: auto;
     box-shadow: 8px 0 30px #1b352b15;
   }
   .sidebar.nav-open {
     transform: translateX(0);
+    visibility: visible;
+  }
+  .nav-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 19;
+    background: #21392f55;
+  }
+  .sidebar .nav-close {
+    display: grid;
+    position: absolute;
+    top: 8px;
+    right: 8px;
   }
   main {
     margin-left: 0;
