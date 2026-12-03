@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { exampleData } from "../../src/data";
 test("overview, filters, language and mobile layout", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -32,7 +33,7 @@ test("overview, filters, language and mobile layout", async ({ page }) => {
     fullPage: true,
   });
   await page.getByRole("button", { name: "Open navigation" }).click();
-  await page.getByRole("button", { name: "Inventory", exact: true }).click();
+  await page.getByRole("link", { name: "Inventory", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "A place for every pound." }),
   ).toBeVisible();
@@ -69,7 +70,7 @@ test("actual records stay empty; save, reload, edit and remove a session", async
   await page.reload();
   await page.getByRole("button", { name: "My records", exact: true }).click();
   await expect(page.locator(".metric-accent strong")).toHaveText("$31.00");
-  await page.getByRole("button", { name: "Market log", exact: true }).click();
+  await page.getByRole("link", { name: "Market log", exact: true }).click();
   await expect(
     page.getByRole("cell", { name: "Unknown", exact: true }),
   ).toBeVisible();
@@ -96,12 +97,54 @@ test("actual records stay empty; save, reload, edit and remove a session", async
     page.getByRole("heading", { name: "No market days yet." }),
   ).toBeVisible();
 });
+test("a SQLite deletion blocks a stale editor without clearing its draft", async ({
+  page,
+}) => {
+  const record = {
+    ...exampleData().sessions[0],
+    market: "Deletion regression fixture",
+  };
+  const initial = await (await page.request.get("/api/state")).json();
+  const saved = await page.request.post("/api/records/sessions", {
+    data: { revision: initial.revision, record },
+  });
+  expect(saved.ok()).toBe(true);
+  const { revision } = await saved.json();
+  await page.goto("/?view=sessions");
+  await page.getByRole("button", { name: "My records", exact: true }).click();
+  await page
+    .getByRole("button", { name: `Edit ${record.date} ${record.market}` })
+    .click();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator('[name="notes"]').fill("Draft that should remain");
+  const deleted = await page.request.post("/api/delete/sessions/" + record.id, {
+    data: { revision },
+  });
+  expect(deleted.ok()).toBe(true);
+  const submit = dialog.getByRole("button", {
+    name: "Save record",
+    exact: true,
+  });
+  await submit.click();
+  await expect(dialog.getByRole("alert")).toContainText(
+    "This record was deleted",
+  );
+  await expect(dialog.locator('[name="notes"]')).toHaveValue(
+    "Draft that should remain",
+  );
+  await expect(submit).toBeDisabled();
+  const latest = await (await page.request.get("/api/state")).json();
+  expect(
+    latest.sessions.some((session: { id: string }) => session.id === record.id),
+  ).toBe(false);
+});
+
 test("Excel export imports back without duplication and cannot seed actual records", async ({
   page,
 }) => {
   await page.goto("/");
   await page
-    .getByRole("button", { name: "Import & export", exact: true })
+    .getByRole("link", { name: "Import & export", exact: true })
     .click();
   const download = page.waitForEvent("download");
   await page
@@ -112,16 +155,23 @@ test("Excel export imports back without duplication and cannot seed actual recor
   await file.saveAs(output);
   expect((await fs.stat(output)).size).toBeGreaterThan(5000);
   await page.getByLabel("Import file", { exact: true }).setInputFiles(output);
+  await expect(page.locator(".import-sheet-list li")).toHaveCount(3);
+  await expect(
+    page.getByRole("button", { name: "Validate & preview", exact: true }),
+  ).toBeHidden();
+  await page.getByText("Map columns for one sheet", { exact: true }).click();
   await page
     .getByRole("button", { name: "Validate & preview", exact: true })
     .click();
   await expect(
     page.getByRole("heading", { name: "Ready to review" }),
   ).toBeVisible();
-  await page
-    .getByRole("button", { name: "Confirm import", exact: true })
-    .click();
-  await expect(page.getByRole("status")).toContainText("0 records imported");
+  await expect(
+    page.getByText("All rows match existing records."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Confirm import", exact: true }),
+  ).toHaveCount(0);
   await page.getByRole("button", { name: "My records", exact: true }).click();
   await page.getByLabel("Import file", { exact: true }).setInputFiles(output);
   await expect(page.getByRole("alert")).toContainText(
@@ -137,17 +187,15 @@ test("CSV validation, real import, conflict rollback and scenario controls", asy
     page.getByText("Saved on this computer · no customer details"),
   ).toBeVisible();
   await page
-    .getByRole("button", { name: "Import & export", exact: true })
+    .getByRole("link", { name: "Import & export", exact: true })
     .click();
   const csv =
     "date,market,cash_usd,credit_usd,snap_usd,market_bucks_usd,wic_usd,other_usd,source_ref\n2026-11-13,CSV fixture,10,0,5,0,0,0,Test CSV\n";
-  await page
-    .getByLabel("Import file", { exact: true })
-    .setInputFiles({
-      name: "actual.csv",
-      mimeType: "text/csv",
-      buffer: Buffer.from(csv),
-    });
+  await page.getByLabel("Import file", { exact: true }).setInputFiles({
+    name: "actual.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv),
+  });
   await page
     .getByRole("button", { name: "Validate & preview", exact: true })
     .click();
@@ -155,20 +203,18 @@ test("CSV validation, real import, conflict rollback and scenario controls", asy
     .getByRole("button", { name: "Confirm import", exact: true })
     .click();
   await expect(page.getByRole("status")).toContainText("1 added");
-  await page
-    .getByLabel("Import file", { exact: true })
-    .setInputFiles({
-      name: "conflict.csv",
-      mimeType: "text/csv",
-      buffer: Buffer.from(csv.replace(",10,0,5,", ",100,0,5,")),
-    });
+  await page.getByLabel("Import file", { exact: true }).setInputFiles({
+    name: "conflict.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv.replace(",10,0,5,", ",100,0,5,")),
+  });
   await page
     .getByRole("button", { name: "Validate & preview", exact: true })
     .click();
   await expect(page.getByRole("alert")).toContainText(
     "Conflicting existing record",
   );
-  await page.getByRole("button", { name: "Scenario lab", exact: true }).click();
+  await page.getByRole("link", { name: "Scenario lab", exact: true }).click();
   await expect(
     page.getByText("Assumptions, not a forecast.", { exact: true }),
   ).toBeVisible();
@@ -180,7 +226,7 @@ test("CSV validation, real import, conflict rollback and scenario controls", asy
     .fill("1");
   await expect(page.locator(".visits-number")).toContainText("—");
   await page.screenshot({ path: "test-results/scenario.png", fullPage: true });
-  await page.getByRole("button", { name: "Market log", exact: true }).click();
+  await page.getByRole("link", { name: "Market log", exact: true }).click();
   await page
     .getByRole("button", { name: "Delete 2026-11-13 CSV fixture" })
     .click();

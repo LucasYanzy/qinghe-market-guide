@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Pencil, ArrowUpRight, NotebookPen } from "lucide-react";
 import {
   ResponsiveContainer,
   BarChart,
@@ -20,6 +20,7 @@ import {
   costKeys,
 } from "../shared/domain.ts";
 import { performance } from "../shared/analytics.ts";
+import type { RecordFocus } from "./workflow";
 type T = (en: string, cn: string) => string;
 const usd = (v: number | null) =>
   v == null
@@ -29,16 +30,36 @@ const usd = (v: number | null) =>
         currency: "USD",
       }).format(v / 100);
 const palette = ["#315c48", "#94b29d", "#db9c46", "#9f7770", "#a5a6c3"];
-export function Insights({ rows, t }: { rows: Session[]; t: T }) {
+export function Insights({
+  rows,
+  t,
+  onReview,
+}: {
+  rows: Session[];
+  t: T;
+  onReview: (focus: RecordFocus) => void;
+}) {
   const sites = performance(rows),
     held = rows.filter((s) => s.status === "held"),
     complete = held.filter((s) => totalCosts(s) !== null);
   const chart = sites.map((s) => ({
     ...s,
-    cohortSales: s.cohortSales / 100,
-    cohortCosts: s.cohortCosts / 100,
+    cohortSales: s.complete ? s.cohortSales / 100 : null,
+    cohortCosts: s.complete ? s.cohortCosts / 100 : null,
     contribution: s.contribution == null ? null : s.contribution / 100,
   }));
+  const costLabels = {
+    produce: t("Produce consumed", "商品耗用"),
+    labor: t("Labor", "人工"),
+    transport: t("Transport", "运输"),
+    other: t("Other costs", "其他成本"),
+  };
+  const reviewCohort = (market: string) =>
+    onReview({
+      market,
+      status: "complete",
+      label: [market + " · complete-cost sessions", market + " · 成本完整场次"],
+    });
   return (
     <section className="card insights-card">
       <div className="card-head">
@@ -72,20 +93,28 @@ export function Insights({ rows, t }: { rows: Session[]; t: T }) {
           <ul className="quality-list">
             {costKeys.map((k) => (
               <li key={k}>
-                <span>
-                  {
-                    {
-                      produce: t("Produce consumed", "商品耗用"),
-                      labor: t("Labor", "人工"),
-                      transport: t("Transport", "运输"),
-                      other: t("Other costs", "其他成本"),
-                    }[k]
+                <span>{costLabels[k]}</span>
+                <button
+                  className="chart-record-link"
+                  aria-label={
+                    t("Review missing ", "查看待补项：") + costLabels[k]
                   }
-                </span>
-                <b>
+                  disabled={!held.some((s) => s.costs[k] === null)}
+                  onClick={() =>
+                    onReview({
+                      status: "incomplete",
+                      cost: k,
+                      label: [
+                        "Missing cost: " + costLabels[k],
+                        "待补成本：" + costLabels[k],
+                      ],
+                    })
+                  }
+                >
                   {held.filter((s) => s.costs[k] === null).length}{" "}
                   {t("missing", "项待补")}
-                </b>
+                  <ArrowUpRight size={13} />
+                </button>
               </li>
             ))}
           </ul>
@@ -96,7 +125,13 @@ export function Insights({ rows, t }: { rows: Session[]; t: T }) {
             )}
           </p>
         </div>
-        <div role="img" aria-label="Complete-cost market comparison">
+        <div role="group" aria-label="Complete-cost market comparison">
+          <p className="chart-hint">
+            {t(
+              "Select a bar to review the same complete-cost sessions.",
+              "点击柱条，查看这组成本完整的场次。",
+            )}
+          </p>
           <ResponsiveContainer width="100%" height={265}>
             <BarChart data={chart} margin={{ left: 4, right: 10, bottom: 10 }}>
               <CartesianGrid vertical={false} stroke="#e9ece6" />
@@ -116,18 +151,30 @@ export function Insights({ rows, t }: { rows: Session[]; t: T }) {
                 dataKey="cohortSales"
                 name={t("Cohort sales", "完整成本组销售")}
                 fill={palette[0]}
+                cursor="pointer"
+                onClick={(entry) => {
+                  if (entry.payload?.market) reviewCohort(entry.payload.market);
+                }}
               />
               <Bar
                 isAnimationActive={false}
                 dataKey="cohortCosts"
                 name={t("Cohort costs", "完整成本组成本")}
                 fill={palette[1]}
+                cursor="pointer"
+                onClick={(entry) => {
+                  if (entry.payload?.market) reviewCohort(entry.payload.market);
+                }}
               />
               <Bar
                 isAnimationActive={false}
                 dataKey="contribution"
                 name={t("Contribution", "场次贡献")}
                 fill={palette[2]}
+                cursor="pointer"
+                onClick={(entry) => {
+                  if (entry.payload?.market) reviewCohort(entry.payload.market);
+                }}
               />
             </BarChart>
           </ResponsiveContainer>
@@ -154,11 +201,39 @@ export function Insights({ rows, t }: { rows: Session[]; t: T }) {
           <tbody>
             {sites.map((s) => (
               <tr key={s.market}>
-                <td>{s.market}</td>
+                <td>
+                  <button
+                    className="chart-record-link"
+                    aria-label={t("View market ", "查看点位 ") + s.market}
+                    onClick={() =>
+                      onReview({
+                        market: s.market,
+                        status: "held",
+                        label: [
+                          s.market + " · held sessions",
+                          s.market + " · 已开市场次",
+                        ],
+                      })
+                    }
+                  >
+                    {s.market}
+                    <ArrowUpRight size={13} />
+                  </button>
+                </td>
                 <td>{s.sessions}</td>
                 <td>{usd(s.sales)}</td>
                 <td>
-                  {s.complete} / {s.sessions}
+                  <button
+                    className="chart-record-link"
+                    disabled={!s.complete}
+                    onClick={() => reviewCohort(s.market)}
+                    aria-label={
+                      t("View complete costs at ", "查看成本完整场次：") +
+                      s.market
+                    }
+                  >
+                    {s.complete} / {s.sessions}
+                  </button>
                 </td>
                 <td>{s.complete ? usd(s.cohortSales) : "—"}</td>
                 <td>{s.complete ? usd(s.cohortCosts) : "—"}</td>
@@ -180,10 +255,29 @@ export function Insights({ rows, t }: { rows: Session[]; t: T }) {
     </section>
   );
 }
-export function InventoryVisuals({ rows, t }: { rows: Inventory[]; t: T }) {
-  const [id, setId] = useState("");
+export function InventoryVisuals({
+  rows,
+  t,
+  activeId,
+  onSelect,
+  totalsOpen,
+  onToggleTotals,
+  onEdit,
+  onReviewSession,
+  locked,
+}: {
+  rows: Inventory[];
+  t: T;
+  activeId: string;
+  onSelect: (id: string) => void;
+  totalsOpen: boolean;
+  onToggleTotals: (open: boolean) => void;
+  onEdit: (record: Inventory) => void;
+  onReviewSession: (record: Inventory) => void;
+  locked: boolean;
+}) {
   const sorted = [...rows].sort((a, b) => b.date.localeCompare(a.date));
-  const r = rows.find((r) => r.id === id) ?? sorted[0];
+  const r = rows.find((r) => r.id === activeId) ?? sorted[0];
   if (!r) return null;
   const labels = {
     sold: t("Sold", "售出"),
@@ -239,7 +333,7 @@ export function InventoryVisuals({ rows, t }: { rows: Inventory[]; t: T }) {
         <select
           aria-label="Inventory chart record"
           value={r.id}
-          onChange={(e) => setId(e.target.value)}
+          onChange={(e) => onSelect(e.target.value)}
         >
           {sorted.map((s) => (
             <option key={s.id} value={s.id}>
@@ -247,6 +341,23 @@ export function InventoryVisuals({ rows, t }: { rows: Inventory[]; t: T }) {
             </option>
           ))}
         </select>
+      </div>
+      <div className="visual-actions">
+        <span>
+          {r.date} · {r.market} · {r.session} · {r.product} / {r.unit}
+        </span>
+        <button
+          className="btn secondary"
+          disabled={locked}
+          onClick={() => onEdit(r)}
+        >
+          <Pencil size={14} />
+          {t("Edit chart record", "编辑这条库存")}
+        </button>
+        <button className="btn secondary" onClick={() => onReviewSession(r)}>
+          <NotebookPen size={14} />
+          {t("View matching market day", "查看对应销售场次")}
+        </button>
       </div>
       <div className="insight-grid">
         <div>
@@ -276,6 +387,14 @@ export function InventoryVisuals({ rows, t }: { rows: Inventory[]; t: T }) {
           </ul>
         </div>
         <div role="img" aria-label="Inventory disposition chart">
+          {!available && (
+            <p className="chart-hint">
+              {t(
+                "No stock was available in this record.",
+                "这条记录没有可用库存。",
+              )}
+            </p>
+          )}
           <ResponsiveContainer width="100%" height={240}>
             <PieChart>
               <Pie
@@ -301,7 +420,10 @@ export function InventoryVisuals({ rows, t }: { rows: Inventory[]; t: T }) {
           </ResponsiveContainer>
         </div>
       </div>
-      <details>
+      <details
+        open={totalsOpen}
+        onToggle={(event) => onToggleTotals(event.currentTarget.open)}
+      >
         <summary>
           {t(
             "Cumulative outbound quantities by product / unit",

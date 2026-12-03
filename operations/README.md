@@ -2,38 +2,35 @@
 
 A working internal tool for recording market-day sales and inventory, turning existing spreadsheets into a dashboard, comparing supplier delivered costs, and testing procurement and cross-subsidy scenarios. English is the default; the interface also supports Chinese. It is separate from the legacy customer-preorder application in the repository root.
 
-## Public website
+[Hosted dashboard](https://lucasyanzy.github.io/qinghe-market-guide/) · [Repository overview](../README.md)
 
-Open **https://lucasyanzy.github.io/qinghe-market-guide/**. GitHub Pages serves the dashboard at the original project URL, with no local service required.
+## Run locally
 
-The public build keeps actual records in this browser only, under a separate storage key from synthetic examples. It never uploads record contents. Use Excel/JSON exports to back up or move records to another browser or device. Clearing site data removes browser records. There is no shared online database or automatic synchronization across users/devices.
-
-Writes use Web Locks and a revision check to prevent stale tabs from overwriting newer records. Unsupported browsers can explore examples and read saved data, but should use a current browser to save records. Corrupt or full storage produces an error and leaves prior data intact.
-
-```sh
-npm run build:public
-npm run test:public
-```
-
-The Pages workflow builds `operations/dist-public` with the `/qinghe-market-guide/` asset prefix and publishes it as the original website's homepage. Local and public builds use separate output directories. Real operating databases, browser records and exports are excluded from the build.
-
-## Start the local database version
-
-Requires Node.js 24 or newer. Run inside this directory:
+Use Node.js 24 or later and npm. Run commands in the `operations/` directory of the repository.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open **http://127.0.0.1:5186**. The API listens on **127.0.0.1:3016**. For a built local application:
+Open [127.0.0.1:5186](http://127.0.0.1:5186). Vite proxies `/api` to Express at `127.0.0.1:3016`. Stop both processes with Ctrl+C.
 
-```sh
-npm run build
-npm start
-```
+| Mode | How to run it | Where My records are saved |
+| --- | --- | --- |
+| Local development | `npm run dev` | `data/operations.sqlite` |
+| Local built app | `npm run build`, then `npm start`. Open [127.0.0.1:3016](http://127.0.0.1:3016). | Same local SQLite database |
+| Static preview | `npm run build:public`, then `npx vite preview --mode public --host 127.0.0.1 --port 5187 --strictPort`. Open [127.0.0.1:5187/qinghe-market-guide/](http://127.0.0.1:5187/qinghe-market-guide/). | Browser storage for the preview origin |
+| GitHub Pages | Open the [hosted dashboard](https://lucasyanzy.github.io/qinghe-market-guide/). | Browser storage for the hosted origin |
 
-Then open **http://127.0.0.1:3016**. The server binds to this computer only. This local database version does not implement multi-user accounts. The public browser version described above runs separately.
+The local service binds to loopback and is intended for one computer. The static build issues zero API calls for records. **Example** and **My records** use separate stores. A new browser profile or origin starts with an empty actual workspace. Use a JSON backup to move records between modes.
+
+| Environment variable | Default | Use |
+| --- | --- | --- |
+| `OPERATIONS_DATABASE` | `data/operations.sqlite` resolved from the working directory | Set an absolute path to an alternate local database. Use a scratch database for bug reproduction. |
+| `PORT` | `3016` | Express API and built app port. The development proxy targets 3016 in `vite.config.ts`. |
+| `HOST` | `127.0.0.1` | The server accepts `127.0.0.1`, `localhost`, or `::1`. |
+| `PUBLIC_BASE_PATH` | `/qinghe-market-guide/` | Set the deployment path when building the static app for another static host. |
+| `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` | Playwright-managed Chromium | Optional path to an installed compatible Chromium executable for tests. |
 
 ## Use
 
@@ -47,7 +44,13 @@ Then open **http://127.0.0.1:3016**. The server binds to this computer only. Thi
 8. Procurement inputs can be remembered in the current browser separately for each workspace. Save/restore a scenario JSON file to carry its inputs and exact quote; restore the matching quote from a records backup first. Export scenario results with their source and assumptions as CSV. These assumptions stay separate from operating records and do not write sales or stock.
 9. **Scenario lab** tests cross-subsidy contributions and funding requirements, including a loss sensitivity chart and calculation export. It does not alter prices or estimate demand elasticity.
 
-The manager's final tracking sheet has not yet been supplied. Column mapping and the empty template provide a usable interim interface. Do not assert that the client's exact spreadsheet has already been integrated.
+The manager's final tracking sheet has not yet been supplied. Column mapping and the empty template provide a usable interim interface.
+
+Entry forms show a running payment subtotal or calculated closing stock and its difference from the entered amount. Existing market, session, product and unit names are suggested while typing. New entries use the selected market and, when the date filter covers one day, that date. Closing a changed entry or supplier quote asks whether to keep editing or discard it; save controls remain visible while scrolling on small screens.
+
+Import a single file by browsing or dropping it into the upload area. Excel files list the record sheets included in batch validation. The reader looks for recognized headers within the first 25 rows and reports headers found below row 1. To map one sheet, open the column mapping and check the source row numbers, samples and required columns. The confirmation preview lists the new records by type and counts identical records separately. Excel dates and percentage-formatted yield values are supported. If a mapped formula has an Excel error or needs a saved result, the error report gives its worksheet and cell address. Excel export offers the full report or just the record sheets and field definitions. Both exports have native dates, frozen headers and filters over all exported records.
+
+Overview actions open held sessions with missing costs or inventory with spoilage within the current selection. Select a sales point, a payment segment, a monthly bar, or a market comparison to open its underlying records; equivalent table/legend buttons support keyboard use. Date buckets stay inside the original date limits, cancelled sessions are excluded from sales drilldowns, and contribution bars open only complete-cost held sessions. Return buttons restore the chart's filters, position and inventory selection, including nested reviews. Quick dates use the latest record for the selected market. Inventory charts can edit the selected record or find its exact date/market/session; import completion links lead to saved registers with old date filters cleared. Supplier chart bars and register Compare actions select the quote used in scenario results.
 
 ## Definitions
 
@@ -67,13 +70,82 @@ Market-performance charts use the complete-cost held-session cohort for **both s
 
 Revenue charts omit missing dates; they do not treat missing records as zero. Weeks start Monday. Data are descriptive, not estimates of causal effects, future demand or financial sustainability. Vendor gross sales do not automatically equal operator revenue. Payment assistance is already in sales and must not be counted again as grant income.
 
-## Persistence and validation
+## Data flow and storage
 
-The local SQLite database stores actual records and a revision counter. Every write is transactional; stale browser tabs get a conflict instead of overwriting newer records. Import conflicts roll back the entire batch. A small audit table records write time, action and revision; it is not a complete accounting audit trail or a replacement for backups. Export backups regularly to the organization's private storage.
+```mermaid
+flowchart LR
+    A["Forms and spreadsheet mapping"] --> B["Shared schemas and record keys"]
+    B --> C["React workspace"]
+    C --> D["Example browser store"]
+    C --> E["Pages browser adapter"]
+    C --> F["Local Express API"]
+    E --> G["Web Lock and revision check"]
+    F --> H["SQLite transaction and revision check"]
+    C --> I["Registers, charts and exports"]
+```
 
-`OPERATIONS_DATABASE` changes the database path. `PORT` changes the API/static server port; the development proxy uses port 3016. No original operating databases or existing application files are used for this tool.
+- **Example** seeds synthetic records via `exampleData()` and uses the `operations-demo-v1` browser key. Language and optional procurement assumptions have their own keys.
+- **Pages actual records** use `qinghe-market-guide:operations:records:v1`. The stored object contains the three record arrays and `revision`. Writes require Web Locks, check the revision inside the lock, and replace the serialized state in one operation.
+- **Local actual records** use SQLite in WAL mode. Within one transaction, the API checks the revision, validates the next dataset, writes it and adds a row to the audit table. The audit row contains write time, action and revision. Use JSON exports for portable backups.
+- **Conflict recovery.** If another tab saves first, the app loads the latest records and keeps the current form or import preview open. Retry when the target record is unchanged. If that record changed, select **See what changed** to compare the original and latest saved values. Copy any draft values you need, then reopen the current record. A deleted record cannot be saved from its old editor. An import preview recalculates additions and duplicates against the latest data. A conflicting row blocks confirmation for the entire batch.
+- **Backup types** include the complete record JSON tagged `qinghe-operations-backup-v1`, and separate procurement inputs tagged `qinghe-procurement-scenario-v1`. Restore the quote data before restoring a scenario that refers to it.
 
-## Checks
+The dataset has three arrays. Record IDs identify edits and deletes. The following field combinations detect repeat imports and duplicate entries. Text in identifying fields is compared after normalizing case and surrounding whitespace.
+
+| Array | Identifying fields | Main constraints |
+| --- | --- | --- |
+| `sessions` | Date, market, session | Tenders in cents, status is held or cancelled, optional transaction count and cost categories |
+| `inventory` | Date, market, session, product, unit | Nonnegative quantities, stock equation balances within the schema tolerance |
+| `quotes` | Date, supplier, product, unit, specification, pack size | Positive pack size, yield above 0% and at most 100%, bounded lead time and cents |
+
+Existing datasets that predate `quotes` get an empty quote array on read. When extending a schema, preserve reads of earlier backups and stored revisions. Check exact roundtrips through the browser store, local API and the supported workbook and delimited formats.
+
+### Local API
+
+The browser starts with `GET /api/state`. Successful writes return the full state and new revision. Import also returns `added` and `skipped`. Writes accept JSON and share the record validation rules.
+
+| Request | Body | Result |
+| --- | --- | --- |
+| `GET /api/state` | None | Dataset and revision |
+| `POST /api/records/:kind` | `{ revision, record }` | Insert or update a record by ID |
+| `POST /api/delete/:kind/:id` | `{ revision }` | Delete the record with the encoded ID |
+| `POST /api/import` | `{ revision, data }` | Merge an entire dataset atomically |
+
+The supported `:kind` values are `sessions`, `inventory` and `quotes`. An outdated revision returns 409. Validation and import conflicts return 400.
+
+The React write handler reads the latest dataset on a 409 or a stale browser revision and waits for the user to submit again. Edits and deletes compare their original snapshot against the latest record before sending a fresh revision. The storage layer checks that revision within the write, guarding against a second concurrent update. Imports rerun the shared merge rules before confirmation.
+
+## Source map
+
+| File | Start here to change |
+| --- | --- |
+| [src/main.tsx](src/main.tsx) | App shell, English and Chinese labels, workspace switch, overview, record forms and registers |
+| [src/useWorkspaceView.ts](src/useWorkspaceView.ts) | Page links, browser history, focus and scroll, and the view saved before drilling into records |
+| [src/workflow.ts](src/workflow.ts) | Page IDs, date scope, chart bucket ranges, search and register sorting |
+| [src/Insights.tsx](src/Insights.tsx) | Performance, data quality, and inventory visuals |
+| [src/Exchange.tsx](src/Exchange.tsx) | File selection, column mapping, import validation and download flow |
+| [src/data.ts](src/data.ts) | Seed data, spreadsheet headers and aliases, parsing, workbook layout, and CSV/TSV serialization |
+| [src/Procurement.tsx](src/Procurement.tsx) | Quote register, quote comparison, scenario form and scenario files |
+| [src/Dialog.tsx](src/Dialog.tsx) | Focus containment and discard confirmation for forms |
+| [src/browserStorage.ts](src/browserStorage.ts) | Actual records in the static build, schema parsing, locks and revision checks |
+| [src/recordWrites.ts](src/recordWrites.ts) | Typed write requests, stale-revision detection, and comparison against the record originally opened |
+| [src/RecordFeedback.tsx](src/RecordFeedback.tsx) | Field differences and the shared delete confirmation |
+| [shared/domain.ts](shared/domain.ts) | Record schemas, identity and merge rules, monetary input and shared calculations |
+| [shared/analytics.ts](shared/analytics.ts) | Performance cohorts and procurement calculations |
+| [server/app.mjs](server/app.mjs) | Local API endpoints, transactions and revision checks |
+| [src/style.css](src/style.css), [src/usability.css](src/usability.css), and [src/exchange.css](src/exchange.css) | App layout, form and navigation states, and spreadsheet workflow styles |
+
+### Make a change
+
+- **Add or update a section.** Register its ID in `workflow.ts` and add its label, menu link, title and content in `main.tsx`. Use `pageHref()` for a section URL and the workspace hook for in-app navigation. The `view` query parameter carries the section alone. Browser history restores the filters, period, page size, expanded chart tables, inventory-chart selection and scroll position held by that running app. For example, add `?view=sessions` to the app address to open Market log. A reload opens the linked section with the Example workspace and default filters.
+- **Add a new chart drilldown or record filter.** Define the filter in `workflow.ts` and pass the chart's exact date range and record cohort to `reviewRecords()`. Both the register and its filtered exports consume the same filtered rows. Apply pagination after filtering, and keep keyboard access through a table button or legend action.
+- **Add a record field or import alias.** Start with `shared/domain.ts`, then update the form and register, `columnsFor()`, header aliases, parsing and exports in `data.ts` as applicable. Verify how existing records load, how a blank value behaves, and whether the field belongs in the record identity.
+- **Change a metric.** Update the shared calculation and its workbook output together. Trace a plotted point to its register rows, especially for cancelled sessions, incomplete costs and unknown transactions.
+- **Update an interface control.** Supply both labels via `t(en, zh)` and exercise it with keyboard navigation and a narrow viewport. User-entered record text stays in its original language.
+
+## Tests and release
+
+Run these commands from `operations/`.
 
 ```sh
 npm run check
@@ -82,10 +154,28 @@ npm run test:ui
 npm run test:public
 ```
 
-The additional toolkit tests verify migration of legacy records without data loss, quote persistence and atomic conflicts, multi-sheet Excel roundtrips, formatting-only trailing columns, multiline CSV/TSV, formula-safe exports, full row-error collection, minimum-order arithmetic, missing-data cohorts, JSON restore, pagination/filter exports, procurement CRUD, scenario restore, and mobile charts. The unit/integration tests cover exact currency parsing, calendar dates, cancellation, balanced fractional stock, daily aggregation, unknown costs, weekly boundaries, contribution arithmetic, persistent saves, stale writes, cross-origin writes and atomic duplicate/conflicting imports. Browser checks cover language, filters, mobile overflow, actual CRUD, refresh persistence, Excel round-trip, example-data isolation, CSV import and scenario changes. Public build checks additionally cover the published asset prefix, no API dependencies, persistence across reloads, conflicting browser tabs, isolated visitor records and spreadsheet/backup downloads. Tests use a temporary operating database.
+| Command | Coverage |
+| --- | --- |
+| `npm run check` | TypeScript, local production build, and Node tests for schemas, record merging, analytics, Excel roundtrips, browser storage and the SQLite API |
+| `npm run test:ui` | Local dev app, SQLite writes and reloads, filters, validation, Excel and CSV, and mobile forms |
+| `npm run test:public` | Production static build under the Pages path, browser storage and conflicts, navigation, charts, filters, imports and downloads |
 
-To use an existing compatible Chromium executable, set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. ExcelJS loads only on spreadsheet import/export; its larger parser bundle is not part of the initial dashboard download. The UI has no remote font or service dependencies after building.
+For a targeted regression, run `node --test tests/workflow.test.mjs` or `npx playwright test --config playwright.public.config.ts tests/public/visual-workflow.spec.ts`. Start a clean run with `CI=1` to prevent Playwright from reusing an existing preview or development server. Let the UI suite use its temporary database by leaving `OPERATIONS_DATABASE` unset.
 
-## Source layout
+The operations workflow checks proposed changes to `operations/`. The Pages workflow runs checks, builds the static artifact to `operations/dist-public` and deploys it after a push to `main` or a manual run. The built local app lives in `operations/dist`. ExcelJS loads when a spreadsheet workflow needs it. [Operations workflow](../.github/workflows/operations.yml) · [Pages workflow](../.github/workflows/pages.yml)
 
-`src/main.tsx` contains the application and core registers; `src/Exchange.tsx`, `src/Insights.tsx` and `src/Procurement.tsx` implement spreadsheet workflows, operational visuals and purchasing. `src/data.ts` handles spreadsheet conversion; `shared/domain.ts` and `shared/analytics.ts` define validation and calculations; and `server/` supplies local persistence. The root application remains a historical/specialized customer-and-vendor implementation. Pre-internal-tool source snapshots are preserved in the private legacy repository under `archive/pre-internal-2026-11-16/production` and `archive/pre-internal-2026-11-16/working-copy`.
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| The page opens the customer platform | Run npm from `operations/`. The root application is the historical platform. |
+| The local data service is unavailable | Check the API terminal and the Vite proxy target. Run `curl -fsS http://127.0.0.1:3016/api/state` against a scratch database to check the API. |
+| Records look empty after changing URL, browser or mode | Check **Example** versus **My records**, the browser profile, the full origin including port, and the SQLite path. Import a JSON backup to transfer records. |
+| A saved record is absent from a register | Clear date, market, status and search filters. Confirm the current workspace and compare the record's date, market and session. |
+| The app reports an unreadable browser store | Keep the original profile and restore an exported JSON backup in a fresh profile. For a quota error, use a backup to move records to a new profile or the local SQLite app. |
+| A workbook does not validate | Check the detected header row and the mapped source samples. Give each relevant column a unique name. Recalculate and save formula cells in Excel. Download row errors for the original sheet and row numbers. |
+| A backup reports duplicates or conflicting records | An identical row is skipped. Edit the existing record in its register for intentional changes, then validate the remaining import again. |
+| Built assets return 404 on a static host | Check `PUBLIC_BASE_PATH` and serve the contents of `dist-public` at that path. |
+| Playwright opens an older preview | Stop the existing process on 5186 or 5187, then rerun with `CI=1`. Install Playwright Chromium for the locked package version. |
+
+For a bug report, include the build mode, browser and viewport, section, active filters, steps to reproduce and the observed result. Use an example workspace or synthetic file to reproduce issues involving operating records.

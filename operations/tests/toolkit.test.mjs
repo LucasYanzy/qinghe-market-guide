@@ -59,6 +59,10 @@ test("whole-workbook roundtrip preserves exact records, unknowns, IDs and quotes
     pattern: "solid",
     fgColor: { argb: "FFFFFFFF" },
   };
+  const marketSheet = book.getWorksheet("Market days");
+  assert.ok(marketSheet.getCell("B2").value instanceof Date);
+  assert.equal(marketSheet.getCell("B2").numFmt, "yyyy-mm-dd");
+  assert.equal(marketSheet.autoFilter.to.row, original.sessions.length + 1);
   const file = new File([await book.xlsx.writeBuffer()], "example.xlsx");
   const tables = await readWorkbook(file),
     prepared = prepareWorkbook(tables, "example.xlsx");
@@ -70,7 +74,7 @@ test("whole-workbook roundtrip preserves exact records, unknowns, IDs and quotes
   const empty = await buildWorkbook(
     datasetSchema.parse({ sessions: [], inventory: [] }),
     false,
-    true,
+    { contents: "template" },
   );
   const template = prepareWorkbook(
     await readWorkbook(
@@ -80,6 +84,60 @@ test("whole-workbook roundtrip preserves exact records, unknowns, IDs and quotes
   );
   assert.deepEqual(template.data, { sessions: [], inventory: [], quotes: [] });
   assert.ok(bytes.byteLength > 6000);
+});
+test("Excel imports cached percentages and reports mapped cell errors at their physical addresses", async () => {
+  const data = exampleData();
+  data.quotes = [{ ...data.quotes[0], yield_pct: 92.5 }];
+  const book = await buildWorkbook(data, false);
+  const quotes = book.getWorksheet("Supplier quotes");
+  quotes.getCell("L2").numFmt = "0.0%";
+  quotes.getCell("L2").value = { formula: "0.9+0.025", result: 0.925 };
+  book.getWorksheet("Summary").getCell("B2").value = {
+    formula: "Missing!A1",
+    result: { error: "#REF!" },
+  };
+  const read = async () =>
+    readWorkbook(new File([await book.xlsx.writeBuffer()], "records.xlsx"));
+  assert.deepEqual(prepareWorkbook(await read(), "records.xlsx").data, data);
+  quotes.getCell("L2").value = { formula: "1/0", result: { error: "#DIV/0!" } };
+  book.getWorksheet("Market days").getCell("G3").value = { formula: "1+1" };
+  const invalid = await read();
+  assert.throws(
+    () => prepareWorkbook(invalid, "records.xlsx"),
+    (error) => {
+      assert.ok(error instanceof ImportValidationError);
+      assert.deepEqual(
+        error.issues.map(({ sheet, row }) => [sheet, row]),
+        [
+          ["Market days", 3],
+          ["Supplier quotes", 2],
+        ],
+      );
+      assert.match(error.issues[0].message, /G3.*saved calculated values/);
+      assert.match(error.issues[1].message, /L2.*#DIV\/0!/);
+      return true;
+    },
+  );
+});
+test("Excel finds record headers beneath merged titles and instruction rows", async () => {
+  const data = exampleData();
+  const book = await buildWorkbook(data, false, { contents: "records" });
+  assert.deepEqual(
+    book.worksheets.map((sheet) => sheet.name),
+    ["Read me", "Market days", "Inventory", "Supplier quotes"],
+  );
+  const sessions = book.getWorksheet("Market days");
+  sessions.insertRows(1, [
+    ["Fall sales"],
+    ["Sources", "Point-of-sale and manager notes"],
+    [],
+  ]);
+  sessions.mergeCells("A1:E1");
+  const file = new File([await book.xlsx.writeBuffer()], "with-title.xlsx");
+  const tables = await readWorkbook(file, false);
+  assert.equal(tables["Market days"].headerRow, 4);
+  assert.equal(tables["Market days"].rowNumbers[0], 5);
+  assert.deepEqual(prepareWorkbook(tables, file.name).data, data);
 });
 test("CSV/TSV handle quoted newlines, zero and blanks; exports escape formulas; customers never map to transactions", async () => {
   const data = exampleData(),
