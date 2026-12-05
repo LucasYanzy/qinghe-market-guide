@@ -49,7 +49,7 @@ jobs:
           persist-credentials: false
       - run: docker build --pull --tag qinghe:test .
       - name: Scan runtime image with Grype
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: qinghe:test
           severity-cutoff: high
@@ -58,7 +58,7 @@ jobs:
           output-format: table
       - run: docker build --pull --file deploy/Proxy.Dockerfile --tag qinghe-proxy:local .
       - name: Scan HTTPS proxy image with Grype
-        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         with:
           image: qinghe-proxy:local
           severity-cutoff: high
