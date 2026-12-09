@@ -17,6 +17,11 @@ import {
   sales,
 } from "../shared/domain.ts";
 import {
+  createBackupFiles,
+  MAX_BACKUP_BYTES,
+  MAX_BACKUP_MIB,
+} from "../shared/backup.ts";
+import {
   type RawTable,
   type ImportIssue,
   type WorkbookOptions,
@@ -31,7 +36,6 @@ import {
   delimited,
   exportDelimited,
   today,
-  checkFile,
 } from "./data";
 import "./exchange.css";
 import type { WriteRecords } from "./recordWrites";
@@ -62,6 +66,13 @@ export function Exchange({
   const [tables, setTables] = useState<Record<string, RawTable>>({}),
     [sheet, setSheet] = useState(""),
     [file, setFile] = useState("");
+  const excelFile = useRef<File | null>(null);
+  const [headerOverrides, setHeaderOverrides] = useState<
+    Record<string, RawTable>
+  >({});
+  const [backup, setBackup] = useState<{ files: Blob[]; name: string } | null>(
+    null,
+  );
   const [kind, setKind] = useState<RecordKind>("sessions"),
     [mapping, setMapping] = useState<Record<string, string>>({}),
     [zero, setZero] = useState(false);
@@ -88,7 +99,7 @@ export function Exchange({
       feedback.current?.focus({ preventScroll: true });
     }
   }, [pendingPreview, error, imported]);
-  const table = tables[sheet],
+  const table = headerOverrides[sheet] ?? tables[sheet],
     columns = columnsFor(kind);
   const isExcel = file.toLowerCase().endsWith(".xlsx");
   const worksheets = Object.entries(tables).map(([name, source]) => ({
@@ -148,10 +159,15 @@ export function Exchange({
     setLocalError("");
     setIssues([]);
   }
-  function choose(s: string, k: RecordKind = detectKind(tables[s]) ?? kind) {
+  function choose(
+    s: string,
+    k: RecordKind = detectKind(headerOverrides[s] ?? tables[s]) ?? kind,
+  ) {
     setSheet(s);
     setKind(k);
-    setMapping(guessMapping(tables[s].headers, columnsFor(k)));
+    setMapping(
+      guessMapping((headerOverrides[s] ?? tables[s]).headers, columnsFor(k)),
+    );
     setZero(false);
     resetPreview();
   }
@@ -165,15 +181,52 @@ export function Exchange({
     setLocalError(e.message);
     setIssues(e instanceof ImportValidationError ? e.issues : []);
   }
+  async function useHeaderRow(row: number) {
+    if (!excelFile.current || !Number.isInteger(row) || row < 1) return;
+    setReading(true);
+    resetPreview();
+    try {
+      const result = await readWorkbook(excelFile.current, mode !== "actual", {
+        sheet,
+        row,
+      });
+      const updated = result[sheet];
+      setHeaderOverrides((previous) => ({ ...previous, [sheet]: updated }));
+      setMapping(guessMapping(updated.headers, columnsFor(kind)));
+      setZero(false);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setReading(false);
+    }
+  }
+  function exportBackup() {
+    try {
+      const files = createBackupFiles(
+        state,
+        mode === "demo" ? "synthetic" : "recorded",
+      );
+      const name = `market-operations-${mode}-${today()}`;
+      if (files.length === 1) {
+        setBackup(null);
+        download(files[0], name + ".json");
+      } else {
+        setBackup({ files, name });
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
   async function load(f?: File) {
     if (!f || reading || busy) return;
     setReading(true);
     setError("");
     resetPreview();
     setTables({});
+    setHeaderOverrides({});
+    excelFile.current = null;
     setFile(f.name);
     try {
-      checkFile(f);
       if (!/\.(xlsx|csv|tsv|json)$/i.test(f.name))
         throw new Error(
           t(
@@ -182,6 +235,13 @@ export function Exchange({
           ),
         );
       if (f.name.toLowerCase().endsWith(".json")) {
+        if (f.size > MAX_BACKUP_BYTES)
+          throw new Error(
+            t(
+              `JSON backup files must be ${MAX_BACKUP_MIB} MiB or smaller.`,
+              `每个 JSON 备份文件不能超过 ${MAX_BACKUP_MIB} MiB。`,
+            ),
+          );
         const v = JSON.parse(await f.text());
         if (
           v.kind !== "qinghe-operations-backup-v1" ||
@@ -201,6 +261,7 @@ export function Exchange({
         );
       } else {
         const result = await readWorkbook(f, mode !== "actual");
+        if (f.name.toLowerCase().endsWith(".xlsx")) excelFile.current = f;
         setTables(result);
         const s =
             Object.keys(result).find((k) => detectKind(result[k])) ??
@@ -279,8 +340,8 @@ export function Exchange({
             <h2>{t("Import a spreadsheet", "导入表格")}</h2>
             <p>
               {t(
-                "Excel (.xlsx), CSV, TSV or a complete JSON backup. Maximum 8 MB.",
-                "Excel（.xlsx）、CSV、TSV 或完整 JSON 备份，最大 8 MB。",
+                `Excel (.xlsx), CSV and TSV up to 8 MiB, or JSON backup files up to ${MAX_BACKUP_MIB} MiB each.`,
+                `Excel（.xlsx）、CSV 和 TSV 最大 8 MiB，每个 JSON 备份文件最大 ${MAX_BACKUP_MIB} MiB。`,
               )}
             </p>
           </div>
@@ -359,6 +420,8 @@ export function Exchange({
               disabled={reading || busy}
               onClick={() => {
                 setTables({});
+                setHeaderOverrides({});
+                excelFile.current = null;
                 setSheet("");
                 setFile("");
                 setMapping({});
@@ -435,7 +498,10 @@ export function Exchange({
               <summary>
                 {t("Map columns for one sheet", "单表列名映射")}
               </summary>
-              <fieldset disabled={busy} className="manual-import-fields">
+              <fieldset
+                disabled={busy || reading}
+                className="manual-import-fields"
+              >
                 <div className="form-grid">
                   <label className="field">
                     {t("Worksheet", "工作表")}
@@ -464,6 +530,34 @@ export function Exchange({
                     </select>
                   </label>
                 </div>
+                {isExcel && table.headerRow && (
+                  <form
+                    key={sheet}
+                    className="form-grid"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const row = new FormData(event.currentTarget).get(
+                        "headerRow",
+                      );
+                      void useHeaderRow(Number(row));
+                    }}
+                  >
+                    <label className="field">
+                      {t("Header row", "表头行号")}
+                      <input
+                        name="headerRow"
+                        type="number"
+                        min={1}
+                        step={1}
+                        defaultValue={table.headerRow}
+                        required
+                      />
+                    </label>
+                    <button type="submit" className="btn secondary">
+                      {t("Use header row", "使用此表头")}
+                    </button>
+                  </form>
+                )}
                 <details className="source-preview">
                   <summary>
                     {t("Preview source rows", "查看原表样例")} · {sheet}
@@ -924,34 +1018,7 @@ export function Exchange({
               </span>
               <Download size={18} />
             </button>
-            <button
-              disabled={busy}
-              onClick={() =>
-                download(
-                  new Blob(
-                    [
-                      JSON.stringify(
-                        {
-                          kind: "qinghe-operations-backup-v1",
-                          provenance:
-                            mode === "demo" ? "synthetic" : "recorded",
-                          exported_at: new Date().toISOString(),
-                          data: datasetSchema.parse({
-                            sessions: state.sessions,
-                            inventory: state.inventory,
-                            quotes: state.quotes,
-                          }),
-                        },
-                        null,
-                        2,
-                      ),
-                    ],
-                    { type: "application/json" },
-                  ),
-                  `market-operations-${mode}-${today()}.json`,
-                )
-              }
-            >
+            <button disabled={busy} onClick={exportBackup}>
               <span className="file-icon">
                 <Database size={20} />
               </span>
@@ -966,6 +1033,43 @@ export function Exchange({
               </span>
               <Download size={18} />
             </button>
+            {backup && (
+              <div
+                className="backup-parts"
+                role="group"
+                aria-label={t("Backup files", "备份文件")}
+              >
+                <p className="form-help">
+                  {t(
+                    "Download every part and import each file individually to restore the backup.",
+                    "请下载所有分卷，恢复时逐个导入。",
+                  )}
+                </p>
+                {backup.files.map((blob, index) => {
+                  const part = index + 1;
+                  return (
+                    <button
+                      key={part}
+                      className="btn secondary"
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        download(
+                          blob,
+                          `${backup.name}-part-${part}-of-${backup.files.length}.json`,
+                        )
+                      }
+                    >
+                      {t(
+                        `Download part ${part} of ${backup.files.length}`,
+                        `下载第 ${part} / ${backup.files.length} 卷`,
+                      )}
+                      <Download size={18} />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <button
               disabled={busy}
               onClick={() => exportFile({ contents: "template" })}

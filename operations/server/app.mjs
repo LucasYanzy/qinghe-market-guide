@@ -2,6 +2,7 @@ import express from "express";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { MAX_BACKUP_BYTES } from "../shared/backup.ts";
 import {
   datasetSchema,
   sessionSchema,
@@ -26,7 +27,6 @@ export function createApp(databasePath) {
   };
   const app = express();
   app.disable("x-powered-by");
-  app.use(express.json({ limit: "12mb" }));
   app.use("/api", (req, res, next) => {
     res.set("Cache-Control", "no-store");
     if (!["GET", "HEAD"].includes(req.method)) {
@@ -46,6 +46,8 @@ export function createApp(databasePath) {
     }
     next();
   });
+  app.use("/api/import", express.json({ limit: MAX_BACKUP_BYTES }));
+  app.use(express.json({ limit: "12mb" }));
   app.get("/api/state", (_req, res) => res.json(read()));
   function write(req, res, action, fn) {
     db.exec("BEGIN IMMEDIATE");
@@ -145,7 +147,7 @@ export function createApp(databasePath) {
     res.status(err.status ?? 500).json({
       error:
         err.type === "entity.too.large"
-          ? "File is too large (12 MB maximum)"
+          ? `Request is too large (${err.limit / (1024 * 1024)} MiB maximum)`
           : err instanceof SyntaxError
             ? "Invalid JSON"
             : "Unable to process this request",
