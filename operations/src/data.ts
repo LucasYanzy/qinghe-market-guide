@@ -150,9 +150,10 @@ export type RawTable = {
   rowNumbers?: number[];
   cellIssues?: Map<number, { header: string; message: string }[]>;
 };
-export const MAX_FILE = 8 * 1024 * 1024;
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
 export function checkFile(file: File) {
-  if (file.size > MAX_FILE) throw new Error("Use files smaller than 8 MB");
+  if (file.size > MAX_FILE_BYTES)
+    throw new Error("Files must be 8 MiB or smaller.");
 }
 export function parseCSV(text: string, delimiter = ","): RawTable {
   text = text.replace(/^\uFEFF/, "");
@@ -226,6 +227,7 @@ export function parseCSV(text: string, delimiter = ","): RawTable {
 export async function readWorkbook(
   file: File,
   allowSynthetic = true,
+  headerOverride?: { sheet: string; row: number },
 ): Promise<Record<string, RawTable>> {
   checkFile(file);
   const ext = file.name.toLowerCase().split(".").pop();
@@ -239,6 +241,11 @@ export async function readWorkbook(
     return { [file.name]: table };
   }
   if (ext !== "xlsx") throw new Error("Choose an .xlsx, .csv or .tsv file");
+  if (
+    headerOverride &&
+    (!Number.isSafeInteger(headerOverride.row) || headerOverride.row < 1)
+  )
+    throw new Error("Enter a positive whole number for the header row.");
   const module = await import("exceljs");
   const ExcelJS = module.default ?? module;
   const book = new ExcelJS.Workbook();
@@ -275,6 +282,7 @@ export async function readWorkbook(
   const tables: Record<string, RawTable> = Object.create(null);
   for (const sheet of book.worksheets) {
     if (!sheet.rowCount || sheet.name === "Read me") continue;
+    if (headerOverride && sheet.name !== headerOverride.sheet) continue;
     let heading:
       | {
           row: number;
@@ -283,7 +291,9 @@ export async function readWorkbook(
         }
       | undefined;
     // Prefer an identifiable record header over title and instruction rows.
-    for (let row = 1; row <= Math.min(sheet.rowCount, 25); row++) {
+    const firstRow = headerOverride?.row ?? 1;
+    const lastRow = headerOverride?.row ?? Math.min(sheet.rowCount, 25);
+    for (let row = firstRow; row <= lastRow && row <= sheet.rowCount; row++) {
       const columns: { n: number; h: string }[] = [];
       sheet.getRow(row).eachCell((cell, n) => {
         if (cell.isMerged && cell.master.address !== cell.address) return;
@@ -297,7 +307,7 @@ export async function readWorkbook(
       const headers = columns.map((c) => c.h);
       if (!headers.length || new Set(headers).size !== headers.length) continue;
       const candidate = { row, columns, headers };
-      if (detectKind({ headers })) {
+      if (headerOverride || detectKind({ headers })) {
         heading = candidate;
         break;
       }
@@ -336,10 +346,15 @@ export async function readWorkbook(
     });
     tables[sheet.name] = { headers, rows, headerRow, rowNumbers, cellIssues };
   }
-  if (!Object.keys(tables).length)
+  if (!Object.keys(tables).length) {
+    if (headerOverride)
+      throw new Error(
+        `Row ${headerOverride.row} needs unique, readable column names.`,
+      );
     throw new Error(
       "No sheet with readable column names in the first 25 rows was found",
     );
+  }
   return tables;
 }
 export const sessionColumns = [
@@ -534,11 +549,16 @@ export function prepareImport(
       return;
     }
     const get = (k: string) => {
-      const raw = mapping[k] ? (row[mapping[k]] ?? "") : "";
-      let v = k === "notes" ? raw : raw.trim();
-      if (row.__export_format === "qinghe-table-v1" && /^'[\s]*[=+@\-]/.test(v))
-        v = v.slice(1);
-      return v;
+      let value = mapping[k] ? (row[mapping[k]] ?? "") : "";
+      if (row.__export_format === "qinghe-table-v2" && value.startsWith("'"))
+        value = value.slice(1);
+      if (k !== "notes") value = value.trim();
+      if (
+        row.__export_format === "qinghe-table-v1" &&
+        /^'[\s]*[=+@\-]/.test(value)
+      )
+        value = value.slice(1);
+      return value;
     };
     const common = {
       id: get("id") || crypto.randomUUID(),
@@ -757,6 +777,27 @@ export function delimited(
     "\r\n"
   );
 }
+export function recordTable(
+  data: Dataset,
+  kind: RecordKind,
+  demo: boolean,
+  delimiter: string,
+) {
+  return delimited(
+    [...columnsFor(kind), "__provenance", "__export_format"],
+    data[kind].map((record) => [
+      // Escape original apostrophes as well, so stripping the export prefix is lossless.
+      ...recordValues(kind, record).map((value) =>
+        typeof value === "string" && value.startsWith("'")
+          ? "'" + value
+          : value,
+      ),
+      demo ? "synthetic" : "recorded",
+      "qinghe-table-v2",
+    ]),
+    delimiter,
+  );
+}
 export function exportDelimited(
   data: Dataset,
   kind: RecordKind,
@@ -765,25 +806,12 @@ export function exportDelimited(
   scope = "all",
 ) {
   download(
-    new Blob(
-      [
-        delimited(
-          [...columnsFor(kind), "__provenance", "__export_format"],
-          data[kind].map((r) => [
-            ...recordValues(kind, r),
-            demo ? "synthetic" : "recorded",
-            "qinghe-table-v1",
-          ]),
-          ext === "tsv" ? "\t" : ",",
-        ),
-      ],
-      {
-        type:
-          ext === "tsv"
-            ? "text/tab-separated-values;charset=utf-8"
-            : "text/csv;charset=utf-8",
-      },
-    ),
+    new Blob([recordTable(data, kind, demo, ext === "tsv" ? "\t" : ",")], {
+      type:
+        ext === "tsv"
+          ? "text/tab-separated-values;charset=utf-8"
+          : "text/csv;charset=utf-8",
+    }),
     `market-${kind}-${demo ? "EXAMPLE" : "records"}-${scope}-${today()}.${ext}`,
   );
 }
@@ -831,7 +859,7 @@ export async function buildWorkbook(
     ],
     [
       "Contribution",
-      "Complete-cost held sessions only: sales less produce, labor, transport, other. Unknown-cost sessions excluded from BOTH cohort sales and costs. Cancelled costs shown separately. Not organization profit or bank cash.",
+      "Complete-cost held sessions only: sales less produce, labor, transport, other. Unknown-cost sessions excluded from BOTH cohort sales and costs. Cancelled costs sum recorded amounts. The complete-cost count shows how many cancelled sessions have all four costs.",
     ],
     [
       "Produce costs",
@@ -886,7 +914,7 @@ export async function buildWorkbook(
           "cohort_sales",
           "cohort_costs",
           "contribution",
-          "cancelled_costs",
+          "cancelled_known_costs",
           "basket",
         ].includes(header)
       )
@@ -1007,7 +1035,8 @@ export async function buildWorkbook(
         "transaction_sessions",
         "basket",
         "cancelled_sessions",
-        "cancelled_costs",
+        "cancelled_known_costs",
+        "cancelled_complete_cost_sessions",
       ],
       pf.map((r) => [
         r.market,
@@ -1024,7 +1053,8 @@ export async function buildWorkbook(
         r.transactionSessions,
         r.basket == null ? null : r.basket / 100,
         r.cancelled,
-        r.cancelledCosts / 100,
+        r.cancelledCosts === null ? null : r.cancelledCosts / 100,
+        r.cancelledCompleteCosts,
       ]),
     );
   }

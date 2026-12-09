@@ -5,6 +5,7 @@ import {
   sales,
   totalCosts,
   assistance,
+  costKeys,
   quoteSchema,
 } from "./domain.ts";
 
@@ -12,11 +13,15 @@ export function performance(rows: Session[]) {
   return [...new Set(rows.map((s) => s.market))].sort().map((market) => {
     const all = rows.filter((s) => s.market === market);
     const held = all.filter((s) => s.status === "held");
+    const cancelled = all.filter((s) => s.status === "cancelled");
     const complete = held.filter((s) => totalCosts(s) !== null);
     const knownTransactions = held.filter((s) => s.transactions !== null);
     const cohortSales = complete.reduce((n, s) => n + sales(s), 0);
     const cohortCosts = complete.reduce((n, s) => n + totalCosts(s)!, 0);
     const tx = knownTransactions.reduce((n, s) => n + s.transactions!, 0);
+    const knownCancelledCosts = cancelled.flatMap((s) =>
+      costKeys.map((key) => s.costs[key]).filter((cost) => cost !== null),
+    );
     return {
       market,
       sessions: held.length,
@@ -34,10 +39,12 @@ export function performance(rows: Session[]) {
         tx > 0
           ? knownTransactions.reduce((n, s) => n + sales(s), 0) / tx
           : null,
-      cancelled: all.length - held.length,
-      cancelledCosts: all
-        .filter((s) => s.status === "cancelled" && totalCosts(s) !== null)
-        .reduce((n, s) => n + totalCosts(s)!, 0),
+      cancelled: cancelled.length,
+      cancelledCosts: knownCancelledCosts.length
+        ? knownCancelledCosts.reduce((sum, cost) => sum + cost, 0)
+        : null,
+      cancelledCompleteCosts: cancelled.filter((s) => totalCosts(s) !== null)
+        .length,
     };
   });
 }

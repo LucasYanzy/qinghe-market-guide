@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { parseCSV } from "../../src/data";
 import { readFile } from "node:fs/promises";
+import ExcelJS from "exceljs";
 
 test("market entry previews payments, protects drafts and traps keyboard focus", async ({
   page,
@@ -135,6 +136,57 @@ test("column mapping shows source samples and missing fields before an actual im
   await expect(
     page.getByRole("row").filter({ hasText: "Mapping fixture" }),
   ).toContainText("$12.50");
+});
+
+test("manual Excel header selection restores columns hidden by the guessed heading", async ({
+  page,
+}) => {
+  const book = new ExcelJS.Workbook();
+  const sheet = book.addWorksheet("Field log");
+  sheet.addRows([
+    ["Market activity log"],
+    ["Semester", "Fall"],
+    ["Business day", "Site code", "Cash collected"],
+    ["2026-11-17", "Header fixture", 25],
+  ]);
+  await page.goto("./?view=exchange");
+  await page.getByRole("button", { name: "My records", exact: true }).click();
+  await page.getByLabel("Import file", { exact: true }).setInputFiles({
+    name: "manual.xlsx",
+    mimeType:
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: Buffer.from(await book.xlsx.writeBuffer()),
+  });
+  const header = page.getByRole("spinbutton", {
+    name: "Header row",
+    exact: true,
+  });
+  await expect(header).toHaveValue("2");
+  await header.fill("3");
+  await page
+    .getByRole("button", { name: "Use header row", exact: true })
+    .click();
+  await page
+    .getByLabel("Map date", { exact: true })
+    .selectOption("Business day");
+  await page
+    .getByLabel("Map market", { exact: true })
+    .selectOption("Site code");
+  await page
+    .getByLabel("Map cash_usd", { exact: true })
+    .selectOption("Cash collected");
+  await page.getByRole("checkbox").check();
+  await page
+    .getByRole("button", { name: "Validate & preview", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Confirm import", exact: true })
+    .click();
+  await expect(page.getByRole("status")).toContainText("1 added");
+  await page.getByRole("link", { name: "Market log", exact: true }).click();
+  await expect(
+    page.getByRole("row").filter({ hasText: "Header fixture" }),
+  ).toContainText("$25.00");
 });
 
 test("import accepts a dropped file and lets users clear it without changing records", async ({

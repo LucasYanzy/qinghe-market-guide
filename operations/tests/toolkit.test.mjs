@@ -12,7 +12,9 @@ import {
   delimited,
   ImportValidationError,
   recordValues,
+  recordTable,
 } from "../src/data.ts";
+import { createBackupFiles } from "../shared/backup.ts";
 import { datasetSchema, mergeRecords, sales } from "../shared/domain.ts";
 import {
   procure,
@@ -48,6 +50,22 @@ test("legacy browser records gain an empty quote register without losing values 
   assert.equal(next.quotes.length, 1);
   writeBrowserRecords(s, "delete/quotes/" + q.id, {}, 8);
   assert.equal(readBrowserRecords(s).quotes.length, 0);
+});
+test("large JSON backups split at UTF-8 byte boundaries and preserve every record", async () => {
+  const original = exampleData();
+  original.sessions[0].notes = "雪".repeat(50);
+  const maxBytes = 1800;
+  const files = createBackupFiles(original, "recorded", maxBytes);
+  assert.ok(files.length > 1);
+  let restored = { sessions: [], inventory: [], quotes: [] };
+  for (const file of files) {
+    assert.ok(file.size <= maxBytes);
+    const backup = JSON.parse(await file.text());
+    assert.equal(backup.kind, "qinghe-operations-backup-v1");
+    assert.equal(backup.provenance, "recorded");
+    restored = mergeRecords(restored, datasetSchema.parse(backup.data)).data;
+  }
+  assert.deepEqual(restored, original);
 });
 test("whole-workbook roundtrip preserves exact records, unknowns, IDs and quotes while ignoring analysis", async () => {
   const original = exampleData(),
@@ -204,6 +222,41 @@ test("validation reports all bad rows with worksheet line numbers and never retu
     },
   );
 });
+test("record table exports preserve literal apostrophes and escaped text in CSV and TSV", async () => {
+  const notes = [
+    "'= a literal quote",
+    "\tindented",
+    "\rline",
+    "  + amount",
+    "''two quotes",
+  ];
+  const sessions = notes.map((note, i) => ({
+    ...exampleData().sessions[0],
+    id: `session-${i}`,
+    market: "@ Market",
+    session: `Day ${i}`,
+    notes: note,
+  }));
+  const data = { sessions, inventory: [], quotes: [] };
+  for (const [ext, sep] of [
+    ["csv", ","],
+    ["tsv", "\t"],
+  ]) {
+    const text = recordTable(data, "sessions", false, sep);
+    assert.ok(text.includes("'@ Market"));
+    const name = `records.${ext}`;
+    const table = (await readWorkbook(new File([text], name), false))[name];
+    const imported = prepareImport(
+      table,
+      guessMapping(table.headers, columnsFor("sessions")),
+      "sessions",
+      name,
+      false,
+    );
+    assert.deepEqual(imported, data);
+    assert.equal(mergeRecords(data, imported).skipped, notes.length);
+  }
+});
 test("delivered cost rounds packs, obeys minimums, includes handling and yield, and exposes zero-demand break-even", () => {
   const q = {
     ...exampleData().quotes[0],
@@ -284,4 +337,41 @@ test("performance never compares full sales against partial costs or mixes unkno
   assert.equal(p.contribution, 700);
   assert.equal(p.basket, 500);
   assert.equal(p.cancelledCosts, 100);
+});
+
+test("cancelled cost exports distinguish known partial costs, unknown costs and zero", async () => {
+  const base = exampleData().sessions[0];
+  const costs = { produce: null, labor: null, transport: null, other: null };
+  const sessions = [
+    { market: "Partial", costs: { ...costs, transport: 2500 } },
+    { market: "Unknown", costs },
+    { market: "Zero", costs: { produce: 0, labor: 0, transport: 0, other: 0 } },
+  ].map((row, i) => ({
+    ...base,
+    id: `cancelled-${i}`,
+    status: "cancelled",
+    transactions: 0,
+    tenders: Object.fromEntries(
+      Object.keys(base.tenders).map((key) => [key, 0]),
+    ),
+    ...row,
+  }));
+  const book = await buildWorkbook(
+    { sessions, inventory: [], quotes: [] },
+    false,
+  );
+  const sheet = book.getWorksheet("Market performance");
+  assert.equal(sheet.getCell("O1").value, "cancelled_known_costs");
+  assert.equal(sheet.getCell("P1").value, "cancelled_complete_cost_sessions");
+  assert.deepEqual(
+    [2, 3, 4].map((row) => [
+      sheet.getCell(`O${row}`).value,
+      sheet.getCell(`P${row}`).value,
+    ]),
+    [
+      [25, 0],
+      [null, 0],
+      [0, 1],
+    ],
+  );
 });

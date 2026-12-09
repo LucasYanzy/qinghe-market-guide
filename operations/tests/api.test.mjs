@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createApp } from "../server/app.mjs";
+import { createBackupFiles } from "../shared/backup.ts";
 function record(id = "row1", extra = {}) {
   return {
     id,
@@ -27,6 +28,43 @@ function record(id = "row1", extra = {}) {
     ...extra,
   };
 }
+test("the local API restores an exported JSON backup above the former body limit", async () => {
+  const { app, db } = createApp(":memory:");
+  const server = app.listen(0, "127.0.0.1");
+  try {
+    await new Promise((resolve) => server.once("listening", resolve));
+    const data = {
+      sessions: Array.from({ length: 4100 }, (_, index) =>
+        record(`backup-${index}`, {
+          session: `Session ${index}`,
+          notes: "備".repeat(1000),
+        }),
+      ),
+      inventory: [],
+      quotes: [],
+    };
+    const files = createBackupFiles(data, "recorded");
+    assert.equal(files.length, 1);
+    const backup = JSON.parse(await files[0].text());
+    const body = JSON.stringify({ revision: 0, data: backup.data });
+    assert.ok(Buffer.byteLength(body) > 12 * 1024 * 1024);
+    const response = await fetch(
+      `http://127.0.0.1:${server.address().port}/api/import`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+      },
+    );
+    assert.equal(response.status, 200);
+    const restored = await response.json();
+    assert.equal(restored.added, data.sessions.length);
+    assert.deepEqual(restored.sessions, data.sessions);
+  } finally {
+    server.close();
+    db.close();
+  }
+});
 test("local records persist; stale tabs and import conflicts cannot overwrite data", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "operations-test-"));
   const file = path.join(dir, "db.sqlite");

@@ -201,6 +201,12 @@
   font-size: 14px;
 }
 
+.backup-parts {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 16px;
+}
+
 .exchange-grid .workbook-contents {
   margin-bottom: 8px;
   color: var(--exchange-muted);
