@@ -45,7 +45,7 @@ test("legacy browser records gain an empty quote register without losing values 
   const next = readBrowserRecords(s);
   assert.equal(
     next.sessions.reduce((n, r) => n + sales(r), 0),
-    459900,
+    443225,
   );
   assert.equal(next.quotes.length, 1);
   writeBrowserRecords(s, "delete/quotes/" + q.id, {}, 8);

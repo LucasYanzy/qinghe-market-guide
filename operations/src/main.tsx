@@ -741,7 +741,8 @@ function App() {
             <Leaf size={27} />
           </span>
           <span>
-            qinghe<span className="brand-sub">MARKET OPERATIONS</span>
+            Healthy Harvest
+            <span className="brand-sub">MARKET OPERATIONS</span>
           </span>
         </a>
         {navOpen && (
@@ -799,8 +800,8 @@ function App() {
         <div className="sidebar-footer">
           <span className="avatar">RC</span>
           <div>
-            Rutgers Community
-            <span>{t("Internal operations", "内部运营工具")}</span>
+            Rutgers Community Farmers Market
+            <span>{t("Healthy Harvest team", "Healthy Harvest 团队")}</span>
           </div>
         </div>
       </aside>
@@ -2494,17 +2495,17 @@ function App() {
             )}
           <footer className="page-footer">
             <span>
-              <Leaf size={13} /> Qinghe ·{" "}
+              <Leaf size={13} />{" "}
               {t(
-                "Built for the people behind market day.",
-                "服务每一位市集运营者。",
+                "Healthy Harvest Market Operations · Built by Lucas Yan for the Rutgers Community Farmers Market",
+                "Healthy Harvest 市集运营 · 由 Lucas Yan 为 Rutgers Community Farmers Market 制作",
               )}
             </span>
             <span>
               {mode === "demo"
                 ? t(
-                    "EXAMPLE DATA · NOT OPERATING RESULTS",
-                    "演示数据 · 非实际经营结果",
+                    "RUTGERS MBS EXTERNSHIP EXCHANGE · FALL 2026",
+                    "RUTGERS MBS EXTERNSHIP EXCHANGE · 2026 秋季",
                   )
                 : t("LOCAL RECORDS · AMERICA/NEW_YORK", "本地记录 · 纽约时区")}
             </span>

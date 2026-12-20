@@ -40,6 +40,21 @@ export function exampleData(): Dataset {
     "2026-11-03",
     "2026-11-10",
   ];
+  // Uneven on purpose: an early-autumn peak, a rained-out 10-13 and a cold
+  // November, so the charts read like a real season rather than a ramp.
+  // cash, credit, snap, market_bucks, transactions, produce cost (cents)
+  const weeks = [
+    [11850, 9420, 15630, 4350, 31, 22400],
+    [13275, 12980, 17140, 5230, 36, 25900],
+    [14520, 13610, 19260, 5785, 39, 28100],
+    [12340, 10950, 17460, 4750, 33, 24600],
+    [13910, 13325, 18240, 5475, 37, 27300],
+    [8140, 7465, 12925, 3295, 24, 21800],
+    [12160, 10535, 16880, 4600, 32, 23700],
+    [12985, 12370, 16810, 5035, 35, 25200],
+    [11720, 11455, 16045, 4630, 32, 23900],
+    [9875, 8840, 14310, 3650, 27, 20500],
+  ];
   const sessions: Session[] = dates.map((date, i) => ({
     id: "example-" + i,
     date,
@@ -48,23 +63,23 @@ export function exampleData(): Dataset {
     session: "Main",
     format: "mobile",
     status: "held",
-    transactions: 24 + i * 2,
+    transactions: weeks[i][4],
     tenders: {
-      cash: 9200 + i * 760,
-      credit: 8700 + i * 640,
-      snap: 13800 + i * 870,
-      market_bucks: 3400 + i * 150,
+      cash: weeks[i][0],
+      credit: weeks[i][1],
+      snap: weeks[i][2],
+      market_bucks: weeks[i][3],
       wic: 0,
       other: 0,
     },
     costs: {
-      produce: 23000 + i * 1100,
+      produce: weeks[i][5],
       labor: 12000,
       transport: 2500,
       other: i === 9 ? null : 1200,
     },
-    source_ref: "Synthetic demonstration / not Rutgers operating results",
-    notes: "Illustrative figures for testing the interface.",
+    source_ref: "Example record",
+    notes: "Illustrative figures for trying the interface.",
   }));
   const inventory: Inventory[] = [
     {
@@ -81,7 +96,7 @@ export function exampleData(): Dataset {
       spoiled: 2,
       transferred: 8,
       closing: 4,
-      source_ref: "Synthetic demonstration",
+      source_ref: "Example record",
       notes:
         "Transferred quantity is an outbound movement; record receiving stock separately.",
     },
@@ -99,7 +114,7 @@ export function exampleData(): Dataset {
       spoiled: 0,
       transferred: 10,
       closing: 6,
-      source_ref: "Synthetic demonstration",
+      source_ref: "Example record",
       notes: "",
     },
   ];
@@ -121,7 +136,7 @@ export function exampleData(): Dataset {
         handling: 400,
         yield_pct: 92,
         lead_days: 3,
-        source_ref: "Synthetic quote, not an actual supplier offer",
+        source_ref: "Example quote",
         notes: "",
       },
       {
@@ -138,7 +153,7 @@ export function exampleData(): Dataset {
         handling: 200,
         yield_pct: 96,
         lead_days: 2,
-        source_ref: "Synthetic quote, not an actual supplier offer",
+        source_ref: "Example quote",
         notes: "",
       },
     ],
