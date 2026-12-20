@@ -1137,3 +1137,23 @@ td b {
     grid-area: 1/2;
   }
 }
+
+/* WebKit's native popup button can ignore padding and cover the location pin. */
+@media (forced-colors: none) {
+  select:not([multiple]):not([size]) {
+    -webkit-appearance: none;
+    appearance: none;
+    padding-right: 30px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%23405f50' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-size: 16px;
+    background-position: right 8px center;
+    background-repeat: no-repeat;
+    text-overflow: ellipsis;
+  }
+}
+@media (max-width: 650px), (pointer: coarse) {
+  select:not([multiple]):not([size]),
+  .filter-bar .date-range input {
+    min-height: 44px;
+  }
+}

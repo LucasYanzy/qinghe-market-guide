@@ -211,12 +211,15 @@ test("quick dates respect each register and stock links to case variants of the 
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBe(width);
-    if (width < 651)
+    if (width < 651) {
+      const filter = await page.locator("#market-filter").boundingBox();
+      expect(filter?.height).toBeGreaterThanOrEqual(44);
       expect(
         await page
           .locator(".records-card .table-scroll")
           .evaluate((el) => el.clientWidth === el.scrollWidth),
       ).toBe(true);
+    }
   }
 });
 
