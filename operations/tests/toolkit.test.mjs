@@ -375,3 +375,96 @@ test("cancelled cost exports distinguish known partial costs, unknown costs and 
     ],
   );
 });
+
+test("Excel keeps cached zero and formula cents, distinguishes missing results, and rejects real sub-cent values", async () => {
+  const book = await buildWorkbook(exampleData(), false, {
+    contents: "records",
+  });
+  const sheet = book.getWorksheet("Market days");
+  const load = async () =>
+    readWorkbook(new File([await book.xlsx.writeBuffer()], "cash.xlsx"), false);
+  sheet.getCell("H2").value = { formula: "0.1+0.2", result: 0.1 + 0.2 };
+  sheet.getCell("I2").value = { formula: "1-1", result: 0 };
+  sheet.getCell("N2").value = { formula: "1-1", result: 0 };
+  sheet.getCell("O2").value = null;
+  sheet.getCell("R2").value = null;
+  const tables = await load();
+  const prepared = prepareWorkbook(tables, "cash.xlsx").data;
+  const first = prepared.sessions[0];
+  assert.equal(first.tenders.cash, 30);
+  assert.equal(first.tenders.credit, 0);
+  assert.equal(first.costs.produce, 0);
+  assert.equal(first.costs.labor, null);
+  assert.equal(first.source_ref, "cash.xlsx / Market days");
+  const table = tables["Market days"];
+  const oneSheet = prepareImport(
+    table,
+    guessMapping(table.headers, columnsFor("sessions")),
+    "sessions",
+    "cash.xlsx",
+    false,
+    "Market days",
+  );
+  assert.equal(mergeRecords(prepared, oneSheet).skipped, 10);
+  sheet.getCell("H2").value = { formula: "1/8", result: 0.125 };
+  sheet.getCell("I3").value = { formula: "1-1" };
+  const bad = await load();
+  assert.throws(
+    () => prepareWorkbook(bad, "cash.xlsx"),
+    (error) => {
+      assert.equal(error.issues.length, 2);
+      assert.match(error.issues[0].message, /cash_usd.*two decimals/);
+      assert.match(error.issues[1].message, /I3.*saved calculated/);
+      return true;
+    },
+  );
+});
+
+test("an ambiguous record header cannot silently drop a sheet from a workbook", async () => {
+  const book = await buildWorkbook(exampleData(), false);
+  book.getWorksheet("Inventory").getCell("O1").value = "received";
+  await assert.rejects(
+    readWorkbook(new File([await book.xlsx.writeBuffer()], "logs.xlsx")),
+    /Inventory.*Row 1.*duplicate column/,
+  );
+});
+
+test("weekly and payment reports reconcile held rows across years and omit undefined shares", async () => {
+  const zero = {
+    cash: 0,
+    credit: 0,
+    snap: 0,
+    market_bucks: 0,
+    wic: 0,
+    other: 0,
+  };
+  const sessions = ["2026-12-31", "2027-01-01", "2027-01-02", "2027-01-04"].map(
+    (date, i) => ({
+      ...exampleData().sessions[i],
+      date,
+      market: i === 0 ? "Campus" : "CAMPUS",
+      status: i === 2 ? "cancelled" : "held",
+      transactions: i === 2 ? 0 : 1,
+      tenders: i === 2 ? zero : { ...zero, cash: 101, snap: 202 },
+    }),
+  );
+  const book = await buildWorkbook(
+    { sessions, inventory: [], quotes: [] },
+    false,
+    { tender: "cash" },
+  );
+  const weekly = book.getWorksheet("Weekly sales");
+  assert.equal(weekly.rowCount, 3);
+  assert.equal(weekly.getCell("A2").value, "2026-12-28");
+  assert.equal(weekly.getCell("B2").value, 6.06);
+  assert.equal(weekly.getCell("B3").value, 3.03);
+  assert.equal(book.getWorksheet("Market performance").rowCount, 2);
+  const mix = book.getWorksheet("Payment mix");
+  assert.equal(mix.getCell("B2").value, 3.03);
+  assert.equal(mix.getCell("C2").value, 1 / 3);
+  const empty = await buildWorkbook(
+    { sessions: [sessions[2]], inventory: [], quotes: [] },
+    false,
+  );
+  assert.equal(empty.getWorksheet("Payment mix").getCell("C2").value, null);
+});

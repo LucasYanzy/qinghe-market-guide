@@ -1,11 +1,15 @@
-FROM node:24-alpine3.23 AS build
+# Track the maintained Alpine variant for Node 24 across both stages.
+# Retired Alpine tags can stop receiving Node security releases.
+FROM node:24-alpine AS base
+
+FROM base AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
 RUN npm run build && npm prune --omit=dev
 
-FROM node:24-alpine3.23 AS runtime
+FROM base AS runtime
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3001 DATABASE_PATH=/data/market.sqlite DEMO_MODE=false COOKIE_SECURE=true
 WORKDIR /app
 COPY --from=build --chown=node:node /app/package.json /app/package-lock.json ./
