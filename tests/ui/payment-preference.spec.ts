@@ -40,6 +40,37 @@ test("付款加号有进度，700ms 切换一次，松开不展开选项且不�
   await expect(bag.locator(".payment-current strong")).toHaveText("常规到场付款");
 });
 
+test("购物袋滚动结束后延迟送达的 scroll 事件不会吞掉付款选项的轻点", async ({ page }) => {
+  const bag = await openBag(page);
+  const plus = bag.getByRole("button", { name: "切换付款偏好", exact: true });
+  await press(page, plus);
+  // Scrolling into view preceded pointerdown, but its notification arrived afterwards.
+  await bag.evaluate((element) => element.dispatchEvent(new Event("scroll")));
+  await page.mouse.up();
+  await expect(plus).toHaveAttribute("aria-expanded", "true");
+  await expect(bag.getByRole("radio", { name: "SNAP/EBT", exact: true })).toBeVisible();
+});
+
+test("按住付款按钮时实际滚动购物袋仍会取消操作", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 580 });
+  const bag = await openBag(page);
+  const plus = bag.getByRole("button", { name: "切换付款偏好", exact: true });
+  await plus.hover();
+  await freeze(page);
+  await press(page, plus);
+  const moved = await bag.evaluate((element) => {
+    const before = element.scrollTop;
+    element.scrollTop += before > 4 ? -4 : 4;
+    return element.scrollTop !== before;
+  });
+  expect(moved).toBe(true);
+  await expect(plus).not.toHaveClass(/is-holding/);
+  await page.clock.runFor(800);
+  await page.mouse.up();
+  await expect(plus).toHaveAttribute("aria-expanded", "false");
+  await expect(bag.locator(".payment-current strong")).toHaveText("常规到场付款");
+});
+
 for (const action of ["leave", "wheel", "blur", "close"] as const) {
   test(`付款长按中 ${action} 会取消，之后可直接选择`, async ({ page }) => {
     let bag = await openBag(page);

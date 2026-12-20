@@ -50,8 +50,16 @@ export function PaymentPreference({ value, onChange, disabled, verified = false 
     const containers: { element: HTMLElement; x: number; y: number }[] = [];
     for (let element = target.parentElement; element; element = element.parentElement)
       containers.push({ element, x: element.scrollLeft, y: element.scrollTop });
+    // A scroll into view can queue a notification that arrives after pointerdown.
+    const hasScrolled = () => window.scrollX !== x || window.scrollY !== y ||
+      containers.some(({ element, x, y }) => element.scrollLeft !== x || element.scrollTop !== y);
     const cancel = () => { suppressClick.current = true; stop(); };
-    const release = (e: globalThis.PointerEvent) => { if (e.pointerId === pointerId) stop(); };
+    const onScroll = () => { if (hasScrolled()) cancel(); };
+    const release = (e: globalThis.PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      if (hasScrolled()) cancel();
+      else stop();
+    };
     const move = (e: globalThis.PointerEvent) => {
       if (e.pointerId === pointerId && (e.clientX < bounds.left || e.clientX > bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom)) cancel();
     };
@@ -65,13 +73,11 @@ export function PaymentPreference({ value, onChange, disabled, verified = false 
     document.addEventListener("keydown", keydown);
     window.addEventListener("blur", cancel);
     window.addEventListener("resize", cancel, { passive: true });
-    window.addEventListener("scroll", cancel, { passive: true, capture: true });
+    window.addEventListener("scroll", onScroll, { passive: true, capture: true });
     window.addEventListener("wheel", cancel, { passive: true });
     active.current = {
       timer: window.setTimeout(() => {
-        if (!target.isConnected || target.matches(":disabled") || target.closest("[inert]") || document.hidden ||
-          window.scrollX !== x || window.scrollY !== y ||
-          containers.some(({ element, x, y }) => element.scrollLeft !== x || element.scrollTop !== y)) return cancel();
+        if (!target.isConnected || target.matches(":disabled") || target.closest("[inert]") || document.hidden || hasScrolled()) return cancel();
         suppressClick.current = true;
         stop();
         setExpanded(false);
@@ -85,7 +91,7 @@ export function PaymentPreference({ value, onChange, disabled, verified = false 
         document.removeEventListener("keydown", keydown);
         window.removeEventListener("blur", cancel);
         window.removeEventListener("resize", cancel);
-        window.removeEventListener("scroll", cancel, true);
+        window.removeEventListener("scroll", onScroll, true);
         window.removeEventListener("wheel", cancel);
       },
     };
