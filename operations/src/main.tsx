@@ -26,6 +26,13 @@ import {
 import {
   Leaf,
   LayoutDashboard,
+  CalendarDays,
+  Wallet,
+  Trophy,
+  HeartHandshake,
+  Globe2,
+  Truck,
+  MapPin,
   NotebookPen,
   PackageOpen,
   ArrowLeftRight,
@@ -45,6 +52,7 @@ import {
   Menu,
   Database,
   CheckCircle2,
+  SlidersHorizontal,
 } from "lucide-react";
 import {
   type Dataset,
@@ -88,6 +96,7 @@ import {
   filterInventory,
   filterSessions,
   inScope,
+  matchesMarket,
   periodRange,
   type Page,
   type Period,
@@ -104,24 +113,50 @@ import {
 } from "./recordWrites";
 const browserHosted = import.meta.env.VITE_OPERATIONS_STORAGE === "browser";
 const colors = [
-  "#214d40",
-  "#94b29d",
-  "#db9c46",
-  "#9f7770",
-  "#a5a6c3",
-  "#d4d7d0",
+  "#18634e",
+  "#79b79b",
+  "#e7a242",
+  "#b97861",
+  "#8586b9",
+  "#72828b",
 ];
 type State = Dataset & { revision: number };
+const currency = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+});
+const compactUSD = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
 const money = (n: number | null | undefined) =>
-  n == null
-    ? "—"
-    : new Intl.NumberFormat("en-US", {
-        style: "currency",
-        currency: "USD",
-        maximumFractionDigits: 2,
-      }).format(n / 100);
+  n == null ? "—" : currency.format(n / 100);
+const axisUSD = (value: number) =>
+  Math.abs(value) >= 10000 ? compactUSD.format(value) : "$" + value;
 const amount = (n: number) => money(n * 100);
 const empty: State = { sessions: [], inventory: [], quotes: [], revision: 0 };
+function usePreference(key: string, initial: string) {
+  const [value, setValue] = useState(() => {
+    try {
+      return localStorage.getItem(key) ?? initial;
+    } catch {
+      return initial;
+    }
+  });
+  return [
+    value,
+    (next: string) => {
+      setValue(next);
+      try {
+        localStorage.setItem(key, next);
+      } catch {
+        // Preferences can still apply to this tab when browser storage is unavailable.
+      }
+    },
+  ] as const;
+}
 async function readActualRecords(): Promise<State> {
   if (browserHosted) return readBrowserRecords(localStorage);
   const response = await fetch("/api/state");
@@ -130,8 +165,15 @@ async function readActualRecords(): Promise<State> {
   return { ...datasetSchema.parse(data), revision };
 }
 function App() {
-  const [zh, setZh] = useState(
-    localStorage.getItem("operations-language") === "zh",
+  const [language, setLanguage] = usePreference("operations-language", "en");
+  const zh = language === "zh";
+  const [sidebarTone, setSidebarTone] = usePreference(
+    "operations-sidebar-tone",
+    "green",
+  );
+  const [landscape, setLandscape] = usePreference(
+    "operations-sidebar-fields",
+    "on",
   );
   const t = (en: string, cn: string) => (zh ? cn : en);
   const workspace = useWorkspaceView();
@@ -199,6 +241,8 @@ function App() {
     kind: "sessions" | "inventory";
     record: Session | Inventory;
   } | null>(null);
+  const [paymentAmounts, setPaymentAmounts] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const navToggle = useRef<HTMLButtonElement>(null);
   const sidebar = useRef<HTMLElement>(null);
@@ -216,7 +260,7 @@ function App() {
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") closeNavigation();
     };
-    const desktop = window.matchMedia("(min-width: 651px)");
+    const desktop = window.matchMedia("(min-width: 901px)");
     const closeOnResize = (event: MediaQueryListEvent) => {
       if (event.matches) setNavOpen(false);
     };
@@ -228,7 +272,10 @@ function App() {
     };
   }, [navOpen]);
   useEffect(() => {
-    const closeOnBack = () => setNavOpen(false);
+    const closeOnBack = () => {
+      setNavOpen(false);
+      setExportOpen(false);
+    };
     window.addEventListener("popstate", closeOnBack);
     return () => window.removeEventListener("popstate", closeOnBack);
   }, []);
@@ -278,7 +325,6 @@ function App() {
     if (mode === "actual") void refresh();
   }, [mode]);
   useEffect(() => {
-    localStorage.setItem("operations-language", zh ? "zh" : "en");
     document.documentElement.lang = zh ? "zh-CN" : "en";
   }, [zh]);
   const mutate: WriteRecords = async (write) => {
@@ -445,13 +491,16 @@ function App() {
     setEditor(null);
     setRemove(null);
   }
-  const sites = [
-    ...new Set(
-      state.sessions
-        .map((s) => s.market)
-        .concat(state.inventory.map((s) => s.market)),
-    ),
-  ].sort();
+  const sites = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const s of [...state.sessions, ...state.inventory]) {
+      const key = s.market.toLowerCase();
+      if (!labels.has(key)) labels.set(key, s.market);
+    }
+    return [...labels.values()].sort();
+  }, [state.sessions, state.inventory]);
+  const selectedSite =
+    market && sites.find((site) => matchesMarket({ market: site }, market));
   const rows = useMemo(
     () => state.sessions.filter((row) => inScope(row, scope)),
     [state.sessions, scope],
@@ -483,8 +532,29 @@ function App() {
     pageTurn.current = true;
     workspace.setRegisterPage(next);
   }
-  const stats = summary(rows);
-  const chart = grouped(rows, period);
+  const stats = useMemo(() => summary(rows), [rows]);
+  const daily = useMemo(() => grouped(rows, "day"), [rows]);
+  const monthly = useMemo(() => grouped(rows, "month"), [rows]);
+  const chart = useMemo(
+    () =>
+      period === "month"
+        ? monthly
+        : period === "day"
+          ? daily
+          : grouped(rows, "week"),
+    [rows, period, daily, monthly],
+  );
+  const topDays = useMemo(
+    () =>
+      [...daily]
+        .sort((a, b) => b.total - a.total)
+        .slice(0, 5)
+        .map((day) => ({
+          ...day,
+          count: stats.held.filter((s) => s.date === day.date).length,
+        })),
+    [daily, stats],
+  );
   const tenders = tenderKeys.map((k, i) => ({
     name: {
       cash: t("Cash", "现金"),
@@ -494,7 +564,7 @@ function App() {
       wic: "WIC / FMNP",
       other: t("Other", "其他"),
     }[k],
-    value: stats.held.reduce((n, s) => n + s.tenders[k], 0) / 100,
+    value: stats.payments[k] / 100,
     color: colors[i],
     key: k,
   }));
@@ -502,7 +572,7 @@ function App() {
     { id: "overview", icon: LayoutDashboard, en: "Overview", cn: "运营概览" },
     {
       id: "procurement",
-      icon: PackageOpen,
+      icon: Truck,
       en: "Procurement",
       cn: "采购与供应商",
     },
@@ -521,6 +591,8 @@ function App() {
       cn: "情景测算",
     },
   ] as const;
+  const hasScope =
+    page === "overview" || page === "sessions" || page === "inventory";
   const filtersActive = !!(market || from || to);
   const invalidRange = Boolean(from && to && from > to);
   const extraFilters = !!(
@@ -530,20 +602,82 @@ function App() {
     registerCost ||
     registerSession
   );
-  const latestDate = [...state.sessions, ...state.inventory]
-    .filter((s) => !market || s.market === market)
-    .reduce((last, row) => (row.date > last ? row.date : last), "");
+  const selectedTender = tenders.find((x) => x.key === registerTender);
+  const salesLabels = [
+    t("Date / market", "日期 / 点位"),
+    t("Sales", "销售额"),
+    selectedTender?.name ?? "SNAP",
+    t("Transactions", "交易笔数"),
+    t("Recorded costs", "成本合计"),
+    t("Contribution", "场次贡献"),
+    t("Source", "来源"),
+    t("Actions", "操作"),
+  ];
+  const inventoryLabels = [
+    t("Date / market", "日期 / 点位"),
+    t("Product / unit", "商品 / 单位"),
+    t("Opening", "期初"),
+    t("Received", "入库"),
+    t("Sold", "售出"),
+    t("Donated", "捐赠"),
+    t("Spoiled", "损耗"),
+    t("Transferred", "调出"),
+    t("Closing", "期末"),
+    t("Actions", "操作"),
+  ];
+  const registerTotals = useMemo(() => {
+    if (page !== "sessions") return null;
+    const totals = {
+      sales: 0,
+      payment: 0,
+      contribution: 0,
+      complete: 0,
+      held: 0,
+    };
+    for (const row of foundSessions) {
+      if (row.status !== "held") continue;
+      totals.held++;
+      totals.sales += sales(row);
+      if (registerTender) totals.payment += row.tenders[registerTender];
+      const costs = totalCosts(row);
+      if (costs !== null) {
+        totals.contribution += sales(row) - costs;
+        totals.complete++;
+      }
+    }
+    return totals;
+  }, [page, foundSessions, registerTender]);
+  const latestDate = useMemo(() => {
+    const available =
+      page === "inventory"
+        ? state.inventory
+        : page === "sessions"
+          ? state.sessions
+          : [...state.sessions, ...state.inventory];
+    let latest = "";
+    for (const s of available)
+      if (matchesMarket(s, market) && s.date > latest) latest = s.date;
+    return latest;
+  }, [state.sessions, state.inventory, page, market]);
+  const latestVisible = useMemo(
+    () =>
+      [...rows, ...inventory].reduce(
+        (last, row) => (row.date > last ? row.date : last),
+        "",
+      ),
+    [rows, inventory],
+  );
   const latestMonth = latestDate ? periodRange(latestDate, "month") : null;
   const missingCosts = rows.filter(
     (s) => s.status === "held" && totalCosts(s) === null,
   ).length;
   const spoiledRecords = inventory.filter((s) => s.spoiled > 0).length;
   const clearRegisterFilters = workspace.clearFilters;
-  async function exportFile(options?: WorkbookOptions) {
+  async function exportFile(options?: WorkbookOptions, data: Dataset = state) {
     setBusy(true);
     setError("");
     try {
-      await exportWorkbook(state, mode === "demo", options);
+      await exportWorkbook(data, mode === "demo", options);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -595,6 +729,7 @@ function App() {
       <aside
         id="workspace-sidebar"
         ref={sidebar}
+        data-tone={sidebarTone === "light" ? "light" : "green"}
         className={"sidebar " + (navOpen ? "nav-open" : "")}
       >
         <a
@@ -606,7 +741,8 @@ function App() {
             <Leaf size={27} />
           </span>
           <span>
-            qinghe<span className="brand-sub">MARKET OPERATIONS</span>
+            Healthy Harvest
+            <span className="brand-sub">MARKET OPERATIONS</span>
           </span>
         </a>
         {navOpen && (
@@ -633,20 +769,39 @@ function App() {
             </a>
           ))}
         </nav>
-        <div className="sidebar-note">
-          <a
-            href={pageHref("exchange")}
-            onClick={(event) => openPage(event, "exchange")}
+        <details className="appearance">
+          <summary>
+            <SlidersHorizontal size={17} aria-hidden="true" />
+            {t("Appearance", "外观")}
+            <ChevronDown size={15} aria-hidden="true" />
+          </summary>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={sidebarTone !== "light"}
+            onClick={() =>
+              setSidebarTone(sidebarTone === "light" ? "green" : "light")
+            }
           >
-            {t("Start with your spreadsheet", "从已有表格开始")}{" "}
-            <ArrowUpRight size={15} />
-          </a>
-        </div>
+            {t("Deep green sidebar", "深绿色侧栏")}
+          </button>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={landscape !== "off"}
+            onClick={() => setLandscape(landscape === "off" ? "on" : "off")}
+          >
+            {t("Field illustration", "田野插画")}
+          </button>
+        </details>
+        {landscape !== "off" && (
+          <div className="market-landscape" aria-hidden="true" />
+        )}
         <div className="sidebar-footer">
           <span className="avatar">RC</span>
           <div>
-            Rutgers Community
-            <span>{t("Internal operations", "内部运营工具")}</span>
+            Rutgers Community Farmers Market
+            <span>{t("Healthy Harvest team", "Healthy Harvest 团队")}</span>
           </div>
         </div>
       </aside>
@@ -662,26 +817,6 @@ function App() {
           >
             <Menu size={21} />
           </button>
-          <div className="breadcrumb">
-            {t("Workspace", "工作空间")} <span>/</span>{" "}
-            <b>
-              {t(
-                nav.find((n) => n.id === page)!.en,
-                nav.find((n) => n.id === page)!.cn,
-              )}
-            </b>
-          </div>
-          <div className="top-actions">
-            <span className="internal-pill">
-              <span /> {t("Internal tool", "内部工具")}
-            </span>
-            <button className="language" onClick={() => setZh(!zh)}>
-              {zh ? "EN" : "中文"}
-            </button>
-            <span className="top-avatar">L</span>
-          </div>
-        </header>
-        <div className="page-content">
           <div className="mode-banner">
             <div>
               <span
@@ -720,6 +855,7 @@ function App() {
             <div className="segmented">
               <button
                 disabled={busy}
+                aria-pressed={mode === "demo"}
                 className={mode === "demo" ? "selected" : ""}
                 onClick={() => switchMode("demo")}
               >
@@ -727,6 +863,7 @@ function App() {
               </button>
               <button
                 disabled={busy}
+                aria-pressed={mode === "actual"}
                 className={mode === "actual" ? "selected" : ""}
                 onClick={() => switchMode("actual")}
               >
@@ -734,11 +871,16 @@ function App() {
               </button>
             </div>
           </div>
+          <button
+            className="language"
+            onClick={() => setLanguage(zh ? "en" : "zh")}
+          >
+            <Globe2 size={16} aria-hidden="true" /> {zh ? "EN" : "中文"}
+          </button>
+        </header>
+        <div className="page-content">
           <div className="page-title">
             <div>
-              <div className="eyebrow">
-                {t("COMMUNITY MARKET · OPERATIONS", "社区市集 · 运营管理")}
-              </div>
               <h1 ref={pageTitle} tabIndex={-1}>
                 {page === "overview"
                   ? t("Market overview", "市集运营概览")
@@ -765,49 +907,75 @@ function App() {
                             )}
               </h1>
               <p>
-                {page === "overview"
-                  ? t(
-                      "See what came in, who it supported, and what to follow up.",
-                      "看清销售、支付构成，以及需要跟进的运营问题。",
+                {page === "overview" ? (
+                  latestVisible ? (
+                    <>
+                      {t("Latest record", "最近记录")} · {latestVisible}{" "}
+                      <span className="record-count">
+                        {t(
+                          rows.length === 1
+                            ? "1 session"
+                            : `${rows.length} sessions`,
+                          `${rows.length} 个场次`,
+                        )}
+                      </span>
+                    </>
+                  ) : filtersActive ? (
+                    t("No records in this selection.", "当前筛选没有记录。")
+                  ) : (
+                    t(
+                      "Log a market day or import a spreadsheet to get started.",
+                      "录入场次或导入表格开始使用。",
                     )
-                  : page === "sessions"
-                    ? t(
-                        "One record per date, market and session. All amounts in USD.",
-                        "每个日期、点位、场次一条记录。金额单位：美元。",
-                      )
-                    : page === "inventory"
-                      ? t(
-                          "Track sales, donations, waste and transfers in consistent product units.",
-                          "按一致商品单位，追踪售出、捐赠、损耗和调拨。",
-                        )
-                      : page === "exchange"
-                        ? t(
-                            "Bring in existing records. Keep a complete, portable copy.",
-                            "导入已有记录，也随时带走完整、可复用的副本。",
-                          )
-                        : page === "procurement"
-                          ? t(
-                              "Compare like-for-like supplier offers and test demand, loss and whole-pack orders.",
-                              "统一规格比较报价，测算需求、损耗与整包采购。",
-                            )
-                          : t(
-                              "Test assumptions before using them to make a commitment.",
-                              "把假设写明白，再观察它们如何影响结果。",
-                            )}
+                  )
+                ) : page === "sessions" ? (
+                  t(
+                    "One record per date, market and session. All amounts in USD.",
+                    "每个日期、点位、场次一条记录。金额单位：美元。",
+                  )
+                ) : page === "inventory" ? (
+                  t(
+                    "Track sales, donations, waste and transfers in consistent product units.",
+                    "按一致商品单位，追踪售出、捐赠、损耗和调拨。",
+                  )
+                ) : page === "exchange" ? (
+                  t(
+                    "Bring in existing records. Keep a complete, portable copy.",
+                    "导入已有记录，也随时带走完整、可复用的副本。",
+                  )
+                ) : page === "procurement" ? (
+                  t(
+                    "Compare like-for-like supplier offers and test demand, loss and whole-pack orders.",
+                    "统一规格比较报价，测算需求、损耗与整包采购。",
+                  )
+                ) : (
+                  t(
+                    "Test assumptions before using them to make a commitment.",
+                    "把假设写明白，再观察它们如何影响结果。",
+                  )
+                )}
               </p>
             </div>
             <div className="title-actions">
               {page === "overview" && (
                 <button
                   className="btn secondary"
-                  disabled={busy}
-                  onClick={() => exportFile()}
+                  disabled={
+                    busy ||
+                    loading ||
+                    invalidRange ||
+                    (mode === "actual" && !connected)
+                  }
+                  aria-haspopup={filtersActive ? "dialog" : undefined}
+                  onClick={() =>
+                    filtersActive ? setExportOpen(true) : exportFile()
+                  }
                 >
                   <Download size={16} />
                   {t("Export workbook", "导出工作簿")}
                 </button>
               )}
-              {["overview", "sessions", "inventory"].includes(page) && (
+              {hasScope && (
                 <button
                   className="btn primary"
                   disabled={busy || (mode === "actual" && !connected)}
@@ -861,125 +1029,131 @@ function App() {
             </div>
           ) : (
             <>
-              {["overview", "sessions", "inventory"].includes(page) && (
-                <div className="filter-bar">
-                  <div>
-                    <span className="filter-label">{t("VIEW", "筛选")}</span>
-                    <label className="sr-only" htmlFor="market-filter">
-                      Market
-                    </label>
-                    <select
-                      id="market-filter"
-                      value={market}
-                      onChange={(e) => updateScope({ market: e.target.value })}
-                    >
-                      <option value="">
-                        {t("All market stops", "所有点位")}
-                      </option>
-                      {sites.map((s) => (
-                        <option key={s}>{s}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="date-range">
-                    <label>
-                      {t("From", "起始")}
-                      <input
-                        aria-label="From date"
-                        type="date"
-                        value={from}
-                        aria-invalid={invalidRange || undefined}
-                        aria-describedby={
-                          invalidRange ? "invalid-date-range" : undefined
+              {hasScope && (
+                <>
+                  <div className="filter-bar">
+                    <div>
+                      <MapPin size={16} aria-hidden="true" />
+                      <label className="sr-only" htmlFor="market-filter">
+                        {t("Market", "市集点位")}
+                      </label>
+                      <select
+                        id="market-filter"
+                        value={selectedSite || market}
+                        onChange={(e) =>
+                          updateScope({ market: e.target.value })
                         }
-                        onChange={(e) => updateScope({ from: e.target.value })}
-                      />
-                    </label>
-                    <span>→</span>
-                    <label>
-                      {t("To", "结束")}
-                      <input
-                        aria-label="To date"
-                        type="date"
-                        value={to}
-                        min={from}
-                        aria-invalid={invalidRange || undefined}
-                        aria-describedby={
-                          invalidRange ? "invalid-date-range" : undefined
-                        }
-                        onChange={(e) => updateScope({ to: e.target.value })}
-                      />
-                    </label>
-                  </div>
-                  <span className="filter-count">
-                    {page === "inventory" ? inventory.length : rows.length}{" "}
-                    {t("records", "条记录")}
-                  </span>
-                  {filtersActive && (
-                    <button
-                      className="text-btn"
-                      onClick={() => updateScope(emptyScope)}
+                      >
+                        <option value="">
+                          {t("All market stops", "所有点位")}
+                        </option>
+                        {market && !selectedSite && (
+                          <option value={market} disabled>
+                            {market} · {t("No records", "暂无记录")}
+                          </option>
+                        )}
+                        {sites.map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="date-range">
+                      <label>
+                        {t("From", "起始")}
+                        <input
+                          aria-label={t("From date", "起始日期")}
+                          type="date"
+                          value={from}
+                          aria-invalid={invalidRange || undefined}
+                          aria-describedby={
+                            invalidRange ? "invalid-date-range" : undefined
+                          }
+                          onChange={(e) =>
+                            updateScope({ from: e.target.value })
+                          }
+                        />
+                      </label>
+                      <span>→</span>
+                      <label>
+                        {t("To", "结束")}
+                        <input
+                          aria-label={t("To date", "结束日期")}
+                          type="date"
+                          value={to}
+                          min={from}
+                          aria-invalid={invalidRange || undefined}
+                          aria-describedby={
+                            invalidRange ? "invalid-date-range" : undefined
+                          }
+                          onChange={(e) => updateScope({ to: e.target.value })}
+                        />
+                      </label>
+                    </div>
+                    <div
+                      className="date-shortcuts"
+                      title={
+                        latestDate
+                          ? t("Latest record · ", "最近记录 · ") + latestDate
+                          : undefined
+                      }
+                      role="group"
+                      aria-label={t("Quick date selection", "快捷日期选择")}
                     >
-                      {t("Clear", "清除")}
-                    </button>
-                  )}
-                </div>
-              )}
-              {invalidRange &&
-                ["overview", "sessions", "inventory"].includes(page) && (
-                  <p
-                    id="invalid-date-range"
-                    className="date-range-error"
-                    role="alert"
-                  >
-                    {t(
-                      "Choose an end date on or after the start date.",
-                      "结束日期应在起始日期当天或之后。",
+                      <button
+                        aria-pressed={!from && !to}
+                        onClick={() => updateScope({ from: "", to: "" })}
+                      >
+                        {t("All dates", "全部日期")}
+                      </button>
+                      <button
+                        disabled={!latestDate}
+                        aria-pressed={
+                          !!latestDate &&
+                          from === latestDate &&
+                          to === latestDate
+                        }
+                        onClick={() =>
+                          updateScope({ from: latestDate, to: latestDate })
+                        }
+                      >
+                        {t("Latest date", "最近记录日")}
+                      </button>
+                      <button
+                        disabled={!latestMonth}
+                        aria-pressed={
+                          !!latestMonth &&
+                          from === latestMonth.from &&
+                          to === latestMonth.to
+                        }
+                        onClick={() => latestMonth && updateScope(latestMonth)}
+                      >
+                        {t("Latest month", "最近记录月")}
+                      </button>
+                    </div>
+                    {filtersActive && (
+                      <button
+                        className="text-btn"
+                        onClick={() => updateScope(emptyScope)}
+                      >
+                        {t("Clear", "清除")}
+                      </button>
                     )}
-                  </p>
-                )}
-              {["overview", "sessions", "inventory"].includes(page) && (
-                <div
-                  className="date-shortcuts"
-                  role="group"
-                  aria-label={t("Quick date selection", "快捷日期选择")}
-                >
-                  <span>{t("Quick dates", "快捷日期")}</span>
-                  <button
-                    aria-pressed={!from && !to}
-                    onClick={() => updateScope({ from: "", to: "" })}
-                  >
-                    {t("All dates", "全部日期")}
-                  </button>
-                  <button
-                    disabled={!latestDate}
-                    aria-pressed={
-                      !!latestDate && from === latestDate && to === latestDate
-                    }
-                    onClick={() =>
-                      updateScope({ from: latestDate, to: latestDate })
-                    }
-                  >
-                    {t("Latest date", "最近记录日")}
-                  </button>
-                  <button
-                    disabled={!latestMonth}
-                    aria-pressed={
-                      !!latestMonth &&
-                      from === latestMonth.from &&
-                      to === latestMonth.to
-                    }
-                    onClick={() => latestMonth && updateScope(latestMonth)}
-                  >
-                    {t("Latest month", "最近记录月")}
-                  </button>
-                  {latestDate && (
-                    <small>
-                      {t("Based on your latest record: ", "以最近记录为准：")}
-                      {latestDate}
-                    </small>
+                  </div>
+                  {invalidRange && (
+                    <p
+                      id="invalid-date-range"
+                      className="date-range-error"
+                      role="alert"
+                    >
+                      {t(
+                        "Choose an end date on or after the start date.",
+                        "结束日期应在起始日期当天或之后。",
+                      )}
+                    </p>
                   )}
-                </div>
+                </>
               )}
               {drill && (
                 <section
@@ -996,7 +1170,10 @@ function App() {
                       : t("Back to overview", "返回概览")}
                   </button>
                   <div>
-                    <b>{t(...drill.label)}</b>
+                    <b>
+                      {t("Opened from ", "来自图表 · ")}
+                      {t(...drill.label)}
+                    </b>
                     <span>
                       {registerCount}{" "}
                       {t(
@@ -1133,7 +1310,12 @@ function App() {
                   </select>
                   <button
                     className="btn secondary"
-                    disabled={busy}
+                    disabled={
+                      busy ||
+                      invalidRange ||
+                      !registerCount ||
+                      (mode === "actual" && !connected)
+                    }
                     onClick={() =>
                       exportDelimited(
                         {
@@ -1153,7 +1335,7 @@ function App() {
                   </button>
                   {(filtersActive || extraFilters) && (
                     <button
-                      className="btn secondary"
+                      className="btn secondary clear-register"
                       onClick={clearRegisterFilters}
                     >
                       {t("Clear filters", "清除筛选")}
@@ -1161,29 +1343,39 @@ function App() {
                   )}
                   <button
                     className="btn secondary"
-                    disabled={busy}
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        await exportWorkbook(
-                          {
-                            sessions: page === "sessions" ? foundSessions : [],
-                            inventory:
-                              page === "inventory" ? foundInventory : [],
-                            quotes: [],
-                          },
-                          mode === "demo",
-                          {
-                            scope: `${registerCount} filtered ${page} records across all pages`,
-                          },
-                        );
-                      } catch (e: any) {
-                        setError(e.message);
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
+                    disabled={
+                      busy ||
+                      invalidRange ||
+                      !registerCount ||
+                      (mode === "actual" && !connected)
+                    }
+                    onClick={() =>
+                      exportFile(
+                        {
+                          scope: [
+                            `${registerCount} filtered ${page} records across all pages`,
+                            market && `Market: ${market}`,
+                            from && `From: ${from}`,
+                            to && `To: ${to}`,
+                            registerStatus && `Status: ${registerStatus}`,
+                            registerTender && `Payment: ${registerTender}`,
+                            registerCost && `Missing cost: ${registerCost}`,
+                            registerSession && `Session: ${registerSession}`,
+                            search.trim() && "Search applied",
+                          ]
+                            .filter(Boolean)
+                            .join(" | "),
+                          tender: registerTender,
+                        },
+                        {
+                          sessions: page === "sessions" ? foundSessions : [],
+                          inventory: page === "inventory" ? foundInventory : [],
+                          quotes: [],
+                        },
+                      )
+                    }
                   >
+                    <FileSpreadsheet size={15} />
                     {t("Filtered Excel", "筛选 Excel")}
                   </button>
                   <span>
@@ -1191,111 +1383,44 @@ function App() {
                   </span>
                 </div>
               )}
-              {from && to && from > to ? (
-                <div className="alert error">
-                  {t(
-                    "The start date must be on or before the end date.",
-                    "起始日期不能晚于结束日期。",
-                  )}
-                </div>
-              ) : page === "overview" ? (
+              {invalidRange && hasScope ? null : page === "overview" ? (
                 <>
-                  <section
-                    className="workflow-actions"
-                    aria-label={t("Next actions", "下一步操作")}
-                  >
-                    <button
-                      onClick={() =>
-                        reviewRecords("sessions", {
-                          label: missingCosts
-                            ? [
-                                "Held sessions with missing costs",
-                                "待补成本的已开市场次",
-                              ]
-                            : ["Held market days", "已开市场次"],
-                          status: missingCosts ? "incomplete" : "held",
-                        })
-                      }
-                    >
-                      <NotebookPen size={20} />
-                      <span>
-                        <b>
-                          {missingCosts
-                            ? t("Complete missing costs", "补齐场次成本")
-                            : t("Review market days", "检查场次记录")}
-                        </b>
-                        <small>
-                          {missingCosts || stats.held.length}{" "}
-                          {t("records in this selection", "条记录，按当前筛选")}
-                        </small>
-                      </span>
-                      <ArrowRight size={16} />
-                    </button>
-                    <button
-                      onClick={() =>
-                        reviewRecords("inventory", {
-                          label: spoiledRecords
-                            ? ["Inventory with spoilage", "有损耗的库存记录"]
-                            : ["Inventory records", "库存记录"],
-                          status: spoiledRecords ? "spoiled" : "",
-                        })
-                      }
-                    >
-                      <PackageOpen size={20} />
-                      <span>
-                        <b>
-                          {spoiledRecords
-                            ? t("Review spoilage", "检查库存损耗")
-                            : t("Review inventory", "查看库存流水")}
-                        </b>
-                        <small>
-                          {spoiledRecords || inventory.length}{" "}
-                          {t("records in this selection", "条记录，按当前筛选")}
-                        </small>
-                      </span>
-                      <ArrowRight size={16} />
-                    </button>
-                    <button onClick={() => workspace.navigate("exchange")}>
-                      <Upload size={20} />
-                      <span>
-                        <b>{t("Import records", "导入已有表格")}</b>
-                        <small>
-                          {t("Preview → validate → save", "预览 → 校验 → 保存")}
-                        </small>
-                      </span>
-                      <ArrowRight size={16} />
-                    </button>
-                  </section>
-                  <section className="metrics">
-                    <Metric
-                      label={t("TOTAL SALES", "销售总额")}
-                      value={money(stats.total)}
-                      detail={`${stats.held.length} ${t("held sessions", "个已开市场次")} · USD`}
-                      accent
-                    />
-                    <Metric
-                      label={t("AVERAGE PER DAY", "平均每日销售")}
-                      value={money(stats.averageDay)}
-                      detail={`${stats.days} ${t("distinct market dates", "个不同开市日期")}`}
-                    />
-                    <Metric
-                      label={t("BEST SALES DAY", "最佳销售日")}
-                      value={money(stats.bestDay?.[1])}
-                      detail={
-                        stats.bestDay?.[0] ??
-                        t("No held market days", "暂无已开市场次")
-                      }
-                    />
-                    <Metric
-                      label={t("ASSISTANCE SHARE", "援助支付占比")}
-                      value={
-                        stats.share === null
-                          ? "—"
-                          : (stats.share * 100).toFixed(1) + "%"
-                      }
-                      detail="SNAP + Market Bucks + WIC"
-                    />
-                  </section>
+                  {stats.held.length > 0 && (
+                    <section className="metrics overview-metrics">
+                      <Metric
+                        icon={Wallet}
+                        label={t("Total sales", "销售总额")}
+                        value={money(stats.total)}
+                        detail={`${stats.held.length} ${t(stats.held.length === 1 ? "held session" : "held sessions", "个已开市场次")} · USD`}
+                        accent
+                      />
+                      <Metric
+                        icon={CalendarDays}
+                        label={t("Average per day", "平均每日销售")}
+                        value={money(stats.averageDay)}
+                        detail={`${stats.days} ${t(stats.days === 1 ? "market day" : "market days", "个开市日")}`}
+                      />
+                      <Metric
+                        icon={Trophy}
+                        label={t("Best sales day", "最佳销售日")}
+                        value={money(stats.bestDay?.[1])}
+                        detail={
+                          stats.bestDay?.[0] ??
+                          t("No held market days", "暂无已开市场次")
+                        }
+                      />
+                      <Metric
+                        icon={HeartHandshake}
+                        label={t("Assistance share", "援助支付占比")}
+                        value={
+                          stats.share === null
+                            ? "—"
+                            : (stats.share * 100).toFixed(1) + "%"
+                        }
+                        detail="SNAP + Market Bucks + WIC"
+                      />
+                    </section>
+                  )}
                   {!stats.held.length ? (
                     <Empty
                       title={
@@ -1346,8 +1471,8 @@ function App() {
                               <h2>{t("Sales over time", "销售趋势")}</h2>
                               <p>
                                 {t(
-                                  "Select a point or a data row to review its records · USD",
-                                  "点击趋势点或数据行，查看对应场次 · 美元",
+                                  "Select a point to see records · USD",
+                                  "点选数据点查看对应场次 · 美元",
                                 )}
                               </p>
                             </div>
@@ -1372,7 +1497,10 @@ function App() {
                           <div
                             className="chart-wrap"
                             role="group"
-                            aria-label="Sales over time, US dollars"
+                            aria-label={t(
+                              "Sales over time, US dollars",
+                              "销售趋势，美元",
+                            )}
                           >
                             <ResponsiveContainer width="100%" height={245}>
                               <AreaChart
@@ -1401,8 +1529,8 @@ function App() {
                                   >
                                     <stop
                                       offset="0%"
-                                      stopColor="#527b63"
-                                      stopOpacity={0.22}
+                                      stopColor="#47a97a"
+                                      stopOpacity={0.3}
                                     />
                                     <stop
                                       offset="100%"
@@ -1417,13 +1545,17 @@ function App() {
                                 />
                                 <XAxis
                                   dataKey="date"
-                                  tickFormatter={(v) => String(v).slice(5)}
+                                  tickFormatter={(v) =>
+                                    period === "month"
+                                      ? String(v)
+                                      : String(v).slice(5)
+                                  }
                                   tickLine={false}
                                   axisLine={false}
                                   minTickGap={30}
                                 />
                                 <YAxis
-                                  tickFormatter={(v) => "$" + v}
+                                  tickFormatter={axisUSD}
                                   tickLine={false}
                                   axisLine={false}
                                   width={53}
@@ -1442,8 +1574,13 @@ function App() {
                                 <Area
                                   type="linear"
                                   dataKey="total"
-                                  stroke="#315c48"
-                                  strokeWidth={2.5}
+                                  stroke="#19694f"
+                                  dot={
+                                    chart.length <= 32
+                                      ? { r: 4, fill: "#fff", strokeWidth: 2.5 }
+                                      : false
+                                  }
+                                  strokeWidth={2.75}
                                   fill="url(#salesFill)"
                                   isAnimationActive={false}
                                   activeDot={{ r: 6, cursor: "pointer" }}
@@ -1513,53 +1650,93 @@ function App() {
                               <h2>{t("How people paid", "支付构成")}</h2>
                               <p>
                                 {t(
-                                  "Share of recorded sales · USD",
-                                  "各支付方式占销售额 · 美元",
+                                  "View records by method",
+                                  "选择支付方式查看场次",
                                 )}
                               </p>
                             </div>
-                            <span className="subtle-icon">
-                              <ArrowLeftRight size={18} />
-                            </span>
+                            <div
+                              className="segmented"
+                              role="group"
+                              aria-label={t("Payment display", "支付显示方式")}
+                            >
+                              <button
+                                className={!paymentAmounts ? "selected" : ""}
+                                aria-pressed={!paymentAmounts}
+                                aria-label={t(
+                                  "Payment percentages",
+                                  "显示支付占比",
+                                )}
+                                onClick={() => setPaymentAmounts(false)}
+                              >
+                                %
+                              </button>
+                              <button
+                                className={paymentAmounts ? "selected" : ""}
+                                aria-pressed={paymentAmounts}
+                                aria-label={t(
+                                  "Payment amounts",
+                                  "显示支付金额",
+                                )}
+                                onClick={() => setPaymentAmounts(true)}
+                              >
+                                USD
+                              </button>
+                            </div>
                           </div>
                           <div className="donut-wrap">
-                            <ResponsiveContainer width="100%" height={192}>
-                              <PieChart>
-                                <Pie
-                                  data={tenders.filter((x) => x.value > 0)}
-                                  dataKey="value"
-                                  innerRadius={65}
-                                  outerRadius={83}
-                                  paddingAngle={2}
-                                  stroke="none"
-                                  isAnimationActive={false}
-                                  onClick={(entry) => {
-                                    const key = entry.payload?.key;
-                                    if (tenderKeys.includes(key))
-                                      reviewRecords("sessions", {
-                                        label: [
-                                          "Sessions using " + entry.name,
-                                          "使用 " + entry.name + " 的场次",
-                                        ],
-                                        tender: key,
-                                        status: "held",
-                                      });
-                                  }}
-                                >
-                                  {tenders
-                                    .filter((x) => x.value > 0)
-                                    .map((x) => (
-                                      <Cell key={x.key} fill={x.color} />
-                                    ))}
-                                </Pie>
-                                <Tooltip
-                                  formatter={(v: any) => amount(Number(v))}
-                                />
-                              </PieChart>
-                            </ResponsiveContainer>
+                            {stats.total > 0 ? (
+                              <ResponsiveContainer width="100%" height={192}>
+                                <PieChart>
+                                  <Pie
+                                    data={tenders.filter((x) => x.value > 0)}
+                                    dataKey="value"
+                                    innerRadius={65}
+                                    outerRadius={83}
+                                    paddingAngle={2}
+                                    stroke="none"
+                                    cursor="pointer"
+                                    isAnimationActive={false}
+                                    onClick={(entry) => {
+                                      const key = entry.payload?.key;
+                                      if (tenderKeys.includes(key))
+                                        reviewRecords("sessions", {
+                                          label: [
+                                            "Sessions using " + entry.name,
+                                            "使用 " + entry.name + " 的场次",
+                                          ],
+                                          tender: key,
+                                          status: "held",
+                                        });
+                                    }}
+                                  >
+                                    {tenders
+                                      .filter((x) => x.value > 0)
+                                      .map((x) => (
+                                        <Cell key={x.key} fill={x.color} />
+                                      ))}
+                                  </Pie>
+                                  <Tooltip
+                                    formatter={(v: any) =>
+                                      `${amount(Number(v))} · ${((Number(v) * 10000) / stats.total).toFixed(1)}%`
+                                    }
+                                  />
+                                </PieChart>
+                              </ResponsiveContainer>
+                            ) : (
+                              <div className="empty-donut" aria-hidden="true" />
+                            )}
                             <div className="donut-center">
-                              <span>{t("Total sales", "销售总额")}</span>
-                              <b>{money(stats.total)}</b>
+                              <span>
+                                {stats.total
+                                  ? t("Total sales", "销售总额")
+                                  : t("No payments", "暂无收款")}
+                              </span>
+                              <b title={money(stats.total)}>
+                                {stats.total >= 10000000
+                                  ? compactUSD.format(stats.total / 100)
+                                  : money(stats.total)}
+                              </b>
                             </div>
                           </div>
                           <div className="payment-legend">
@@ -1589,18 +1766,114 @@ function App() {
                                   {x.name}
                                 </span>
                                 <b>
-                                  {stats.total
-                                    ? ((x.value * 10000) / stats.total).toFixed(
-                                        1,
-                                      )
-                                    : "0.0"}
-                                  % <ArrowUpRight size={12} />
+                                  {paymentAmounts
+                                    ? amount(x.value)
+                                    : stats.total
+                                      ? (
+                                          (x.value * 10000) /
+                                          stats.total
+                                        ).toFixed(1) + "%"
+                                      : "—"}{" "}
+                                  <ArrowUpRight size={12} />
                                 </b>
                               </button>
                             ))}
                           </div>
                         </section>
                       </div>
+                    </>
+                  )}
+                  {(rows.length > 0 || inventory.length > 0) && (
+                    <section
+                      className="workflow-actions"
+                      aria-label={t("Next actions", "下一步操作")}
+                    >
+                      <button
+                        onClick={() =>
+                          reviewRecords("sessions", {
+                            label: missingCosts
+                              ? [
+                                  "Held sessions with missing costs",
+                                  "待补成本的已开市场次",
+                                ]
+                              : stats.held.length
+                                ? ["Held market days", "已开市场次"]
+                                : ["Market days", "市集场次"],
+                            status: missingCosts
+                              ? "incomplete"
+                              : stats.held.length
+                                ? "held"
+                                : "",
+                          })
+                        }
+                      >
+                        <NotebookPen size={20} />
+                        <span>
+                          <b>
+                            {missingCosts
+                              ? t("Complete missing costs", "补齐场次成本")
+                              : t("Review market days", "检查场次记录")}
+                          </b>
+                          <small>
+                            {missingCosts || stats.held.length || rows.length}{" "}
+                            {t(
+                              (missingCosts ||
+                                stats.held.length ||
+                                rows.length) === 1
+                                ? "record"
+                                : "records",
+                              "条记录",
+                            )}
+                          </small>
+                        </span>
+                        <ArrowRight size={16} />
+                      </button>
+                      <button
+                        onClick={() =>
+                          reviewRecords("inventory", {
+                            label: spoiledRecords
+                              ? ["Inventory with spoilage", "有损耗的库存记录"]
+                              : ["Inventory records", "库存记录"],
+                            status: spoiledRecords ? "spoiled" : "",
+                          })
+                        }
+                      >
+                        <PackageOpen size={20} />
+                        <span>
+                          <b>
+                            {spoiledRecords
+                              ? t("Review spoilage", "检查库存损耗")
+                              : t("Review inventory", "查看库存流水")}
+                          </b>
+                          <small>
+                            {spoiledRecords || inventory.length}{" "}
+                            {t(
+                              (spoiledRecords || inventory.length) === 1
+                                ? "record"
+                                : "records",
+                              "条记录",
+                            )}
+                          </small>
+                        </span>
+                        <ArrowRight size={16} />
+                      </button>
+                      <button onClick={() => workspace.navigate("exchange")}>
+                        <Upload size={20} />
+                        <span>
+                          <b>{t("Import records", "导入已有表格")}</b>
+                          <small>
+                            {t(
+                              "Preview → validate → save",
+                              "预览 → 校验 → 保存",
+                            )}
+                          </small>
+                        </span>
+                        <ArrowRight size={16} />
+                      </button>
+                    </section>
+                  )}
+                  {stats.held.length > 0 && (
+                    <>
                       <div className="secondary-row">
                         <section className="card">
                           <div className="card-head">
@@ -1619,7 +1892,7 @@ function App() {
                           <div className="chart-wrap">
                             <ResponsiveContainer width="100%" height={225}>
                               <BarChart
-                                data={grouped(rows, "month")}
+                                data={monthly}
                                 margin={{ left: 0, right: 12, top: 10 }}
                               >
                                 <CartesianGrid
@@ -1633,7 +1906,7 @@ function App() {
                                 />
                                 <YAxis
                                   width={60}
-                                  tickFormatter={(v) => "$" + v}
+                                  tickFormatter={axisUSD}
                                   axisLine={false}
                                   tickLine={false}
                                 />
@@ -1665,6 +1938,16 @@ function App() {
                               </BarChart>
                             </ResponsiveContainer>
                           </div>
+                          <div className="monthly-key">
+                            {tenders
+                              .filter((x) => x.value > 0)
+                              .map((x) => (
+                                <span key={x.key}>
+                                  <i style={{ background: x.color }} />
+                                  {x.name}
+                                </span>
+                              ))}
+                          </div>
                           <details
                             className="chart-data"
                             open={chartTables.monthly ?? false}
@@ -1689,7 +1972,7 @@ function App() {
                                   </tr>
                                 </thead>
                                 <tbody>
-                                  {grouped(rows, "month").map((row) => (
+                                  {monthly.map((row) => (
                                     <tr key={row.date}>
                                       <td>{row.date}</td>
                                       {tenders.map((x) => (
@@ -1734,73 +2017,68 @@ function App() {
                               </p>
                             </div>
                           </div>
-                          {grouped(rows, "day")
-                            .sort((a, b) => b.total - a.total)
-                            .slice(0, 5)
-                            .map((r, i) => (
-                              <button
-                                className="ranking"
-                                key={r.date}
-                                onClick={() => reviewPeriod(r.date, "day")}
-                                aria-label={
-                                  t("View top day ", "查看高销售日 ") + r.date
-                                }
-                              >
-                                <span className="rank-number">0{i + 1}</span>
-                                <div>
-                                  <b>{r.date}</b>
-                                  <span>
-                                    {
-                                      rows.filter(
-                                        (s) =>
-                                          s.date === r.date &&
-                                          s.status === "held",
-                                      ).length
-                                    }{" "}
-                                    {t("sessions", "场")}
-                                  </span>
-                                </div>
-                                <strong>
-                                  {amount(r.total)} <ArrowUpRight size={13} />
-                                </strong>
-                              </button>
-                            ))}
+                          {topDays.map((r, i) => (
+                            <button
+                              className="ranking"
+                              key={r.date}
+                              onClick={() => reviewPeriod(r.date, "day")}
+                              aria-label={
+                                t("View top day ", "查看高销售日 ") + r.date
+                              }
+                            >
+                              <span className="rank-number">0{i + 1}</span>
+                              <div>
+                                <b>{r.date}</b>
+                                <span>
+                                  {r.count}{" "}
+                                  {t(
+                                    r.count === 1 ? "session" : "sessions",
+                                    "场",
+                                  )}
+                                </span>
+                              </div>
+                              <strong>
+                                {amount(r.total)} <ArrowUpRight size={13} />
+                              </strong>
+                            </button>
+                          ))}
                         </section>
                       </div>
-                      <section className="follow-up">
-                        <div className="follow-icon">
-                          <Info size={21} />
-                        </div>
-                        <div>
-                          <h3>
-                            {t(
-                              "Keep an eye on the gaps.",
-                              "也看看记录中的空白。",
-                            )}
-                          </h3>
-                          <p>
-                            {missingCosts}{" "}
-                            {t(
-                              "sessions have incomplete costs. Complete them before interpreting contribution or funding needs. Payment assistance is already included in sales.",
-                              "个场次成本未填全，补齐后才能解释场次贡献或资金缺口。援助支付已计入销售额。",
-                            )}
-                          </p>
-                        </div>
-                        <button
-                          onClick={() =>
-                            reviewRecords("sessions", {
-                              label: [
-                                "Held sessions with missing costs",
-                                "待补成本的已开市场次",
-                              ],
-                              status: "incomplete",
-                            })
-                          }
-                        >
-                          {t("Review records", "检查记录")}
-                          <ArrowRight size={17} />
-                        </button>
-                      </section>
+                      {missingCosts > 0 && (
+                        <section className="follow-up">
+                          <div className="follow-icon">
+                            <Info size={21} />
+                          </div>
+                          <div>
+                            <h3>
+                              {t(
+                                "Keep an eye on the gaps.",
+                                "也看看记录中的空白。",
+                              )}
+                            </h3>
+                            <p>
+                              {t(
+                                `Complete costs for ${missingCosts === 1 ? "1 session" : missingCosts + " sessions"} before interpreting contribution or funding needs. Payment assistance is already included in sales.`,
+                                `${missingCosts} 个场次成本未填全，补齐后才能解释场次贡献或资金缺口。援助支付已计入销售额。`,
+                              )}
+                            </p>
+                          </div>
+                          <button
+                            onClick={() =>
+                              reviewRecords("sessions", {
+                                label: [
+                                  "Held sessions with missing costs",
+                                  "待补成本的已开市场次",
+                                ],
+                                status: "incomplete",
+                              })
+                            }
+                          >
+                            {t("Review records", "检查记录")}
+                            <ArrowRight size={17} />
+                          </button>
+                        </section>
+                      )}
                     </>
                   )}
                   {!!rows.length && (
@@ -1812,7 +2090,7 @@ function App() {
                   )}
                 </>
               ) : page === "sessions" ? (
-                <section className="card records-card">
+                <section className="card records-card session-log">
                   <div className="card-head">
                     <div>
                       <h2 ref={registerHeading} tabIndex={-1}>
@@ -1826,21 +2104,54 @@ function App() {
                       </p>
                     </div>
                   </div>
+                  {registerTotals && registerTotals.held > 0 && (
+                    <dl
+                      className="register-summary"
+                      aria-live="polite"
+                      aria-label={t("Filtered totals", "筛选结果合计")}
+                    >
+                      {selectedTender && (
+                        <div className="selected-payment">
+                          <dt>
+                            <i style={{ background: selectedTender.color }} />
+                            {selectedTender.name}
+                          </dt>
+                          <dd>{money(registerTotals.payment)}</dd>
+                        </div>
+                      )}
+                      <div>
+                        <dt>
+                          {t("Sales · all methods", "销售额 · 全部支付方式")}
+                        </dt>
+                        <dd>{money(registerTotals.sales)}</dd>
+                      </div>
+                      <div>
+                        <dt>
+                          {t("Contribution", "场次贡献")} ·{" "}
+                          {registerTotals.complete}/{registerTotals.held}{" "}
+                          {t("complete", "成本完整")}
+                        </dt>
+                        <dd>
+                          {money(
+                            registerTotals.complete
+                              ? registerTotals.contribution
+                              : null,
+                          )}
+                        </dd>
+                      </div>
+                    </dl>
+                  )}
                   {foundSessions.length ? (
-                    <div className="table-scroll">
+                    <div
+                      className="table-scroll"
+                      tabIndex={0}
+                      role="region"
+                      aria-label={t("Market day details", "场次明细")}
+                    >
                       <table>
                         <thead>
                           <tr>
-                            {[
-                              t("Date / market", "日期 / 点位"),
-                              t("Sales", "销售额"),
-                              "SNAP",
-                              t("Transactions", "交易笔数"),
-                              t("Recorded costs", "成本合计"),
-                              t("Contribution", "场次贡献"),
-                              t("Source", "来源"),
-                              t("Actions", "操作"),
-                            ].map((h) => (
+                            {salesLabels.map((h) => (
                               <th key={h}>{h}</th>
                             ))}
                           </tr>
@@ -1854,26 +2165,55 @@ function App() {
                                   <b>{s.date}</b>
                                   <span>{s.market}</span>
                                   <small>
-                                    {s.session} · {s.format} · {s.status}
+                                    {s.session} ·{" "}
+                                    {s.format === "mobile"
+                                      ? t("mobile", "流动")
+                                      : t("onsite", "固定")}{" "}
+                                    ·{" "}
+                                    {s.status === "held"
+                                      ? t("held", "已开市")
+                                      : t("cancelled", "已取消")}
                                   </small>
                                 </td>
-                                <td>{money(sales(s))}</td>
-                                <td>{money(s.tenders.snap)}</td>
-                                <td>{s.transactions ?? "—"}</td>
-                                <td>{money(totalCosts(s))}</td>
+                                <td data-label={salesLabels[1]}>
+                                  {money(sales(s))}
+                                </td>
                                 <td
+                                  data-label={salesLabels[2]}
                                   className={
+                                    selectedTender ? "selected-payment" : ""
+                                  }
+                                >
+                                  {money(s.tenders[registerTender || "snap"])}
+                                </td>
+                                <td data-label={salesLabels[3]}>
+                                  {s.transactions ?? "—"}
+                                </td>
+                                <td data-label={salesLabels[4]}>
+                                  {money(totalCosts(s))}
+                                </td>
+                                <td
+                                  data-label={salesLabels[5]}
+                                  className={
+                                    s.status === "held" &&
                                     totalCosts(s) !== null &&
                                     sales(s) - totalCosts(s)! < 0
                                       ? "negative"
                                       : ""
                                   }
                                 >
-                                  {totalCosts(s) === null
-                                    ? t("Unknown", "未知")
-                                    : money(sales(s) - totalCosts(s)!)}
+                                  {s.status === "cancelled"
+                                    ? "—"
+                                    : totalCosts(s) === null
+                                      ? t("Unknown", "未知")
+                                      : money(sales(s) - totalCosts(s)!)}
                                 </td>
-                                <td className="source-cell">{s.source_ref}</td>
+                                <td
+                                  data-label={salesLabels[6]}
+                                  className="source-cell"
+                                >
+                                  {s.source_ref}
+                                </td>
                                 <td>
                                   <div className="row-actions">
                                     <button
@@ -1953,7 +2293,10 @@ function App() {
                           "Market day for " + record.product,
                           record.product + " 对应的销售场次",
                         ],
-                        market: record.market,
+                        market:
+                          sites.find((market) =>
+                            matchesMarket(record, market),
+                          ) ?? record.market,
                         from: record.date,
                         to: record.date,
                         session: record.session,
@@ -1975,22 +2318,16 @@ function App() {
                       </div>
                     </div>
                     {foundInventory.length ? (
-                      <div className="table-scroll">
+                      <div
+                        className="table-scroll"
+                        tabIndex={0}
+                        role="region"
+                        aria-label={t("Inventory details", "库存明细")}
+                      >
                         <table>
                           <thead>
                             <tr>
-                              {[
-                                t("Date / market", "日期 / 点位"),
-                                t("Product / unit", "商品 / 单位"),
-                                t("Opening", "期初"),
-                                t("Received", "入库"),
-                                t("Sold", "售出"),
-                                t("Donated", "捐赠"),
-                                t("Spoiled", "损耗"),
-                                t("Transferred", "调出"),
-                                t("Closing", "期末"),
-                                t("Actions", "操作"),
-                              ].map((x) => (
+                              {inventoryLabels.map((x) => (
                                 <th key={x}>{x}</th>
                               ))}
                             </tr>
@@ -2005,7 +2342,7 @@ function App() {
                                     <span>{s.market}</span>
                                     <small>{s.session}</small>
                                   </td>
-                                  <td>
+                                  <td data-label={inventoryLabels[1]}>
                                     <b>{s.product}</b>
                                     <span>{s.unit}</span>
                                   </td>
@@ -2019,8 +2356,13 @@ function App() {
                                       "transferred",
                                       "closing",
                                     ] as const
-                                  ).map((k) => (
-                                    <td key={k}>{s[k]}</td>
+                                  ).map((k, i) => (
+                                    <td
+                                      key={k}
+                                      data-label={inventoryLabels[i + 2]}
+                                    >
+                                      {s[k]}
+                                    </td>
                                   ))}
                                   <td>
                                     <div className="row-actions">
@@ -2110,64 +2452,123 @@ function App() {
               )}
             </>
           )}
-          {["sessions", "inventory"].includes(page) && (
-            <div className="pagination">
-              <span>
-                {registerCount ? offset + 1 : 0}–
-                {Math.min(offset + pageSize, registerCount)} / {registerCount}
-              </span>
-              <label>
-                {t("Rows per page", "每页行数")}{" "}
-                <select
-                  aria-label="Rows per page"
-                  value={pageSize}
-                  onChange={(e) =>
-                    workspace.setPageSize(Number(e.target.value))
-                  }
+          {!loading &&
+            !invalidRange &&
+            ["sessions", "inventory"].includes(page) && (
+              <div className="pagination">
+                <span>
+                  {registerCount ? offset + 1 : 0}–
+                  {Math.min(offset + pageSize, registerCount)} / {registerCount}
+                </span>
+                <label>
+                  {t("Rows per page", "每页行数")}{" "}
+                  <select
+                    aria-label="Rows per page"
+                    value={pageSize}
+                    onChange={(e) =>
+                      workspace.setPageSize(Number(e.target.value))
+                    }
+                  >
+                    {[25, 50, 100].map((n) => (
+                      <option key={n}>{n}</option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  className="btn secondary"
+                  disabled={safePage === 1}
+                  onClick={() => turnRegisterPage(safePage - 1)}
                 >
-                  {[25, 50, 100].map((n) => (
-                    <option key={n}>{n}</option>
-                  ))}
-                </select>
-              </label>
-              <button
-                className="btn secondary"
-                disabled={safePage === 1}
-                onClick={() => turnRegisterPage(safePage - 1)}
-              >
-                {t("Previous", "上一页")}
-              </button>
-              <span>
-                {safePage} / {lastPage}
-              </span>
-              <button
-                className="btn secondary"
-                disabled={safePage === lastPage}
-                onClick={() => turnRegisterPage(safePage + 1)}
-              >
-                {t("Next", "下一页")}
-              </button>
-            </div>
-          )}
+                  {t("Previous", "上一页")}
+                </button>
+                <span>
+                  {safePage} / {lastPage}
+                </span>
+                <button
+                  className="btn secondary"
+                  disabled={safePage === lastPage}
+                  onClick={() => turnRegisterPage(safePage + 1)}
+                >
+                  {t("Next", "下一页")}
+                </button>
+              </div>
+            )}
           <footer className="page-footer">
             <span>
-              <Leaf size={13} /> Qinghe ·{" "}
+              <Leaf size={13} />{" "}
               {t(
-                "Built for the people behind market day.",
-                "服务每一位市集运营者。",
+                "Healthy Harvest Market Operations · Built by Lucas Yan for the Rutgers Community Farmers Market",
+                "Healthy Harvest 市集运营 · 由 Lucas Yan 为 Rutgers Community Farmers Market 制作",
               )}
             </span>
             <span>
               {mode === "demo"
                 ? t(
-                    "EXAMPLE DATA · NOT OPERATING RESULTS",
-                    "演示数据 · 非实际经营结果",
+                    "RUTGERS MBS EXTERNSHIP EXCHANGE · FALL 2026",
+                    "RUTGERS MBS EXTERNSHIP EXCHANGE · 2026 秋季",
                   )
                 : t("LOCAL RECORDS · AMERICA/NEW_YORK", "本地记录 · 纽约时区")}
             </span>
           </footer>
         </div>
       </main>
+      {exportOpen && (
+        <Modal
+          title={t("Export workbook", "导出工作簿")}
+          close={() => setExportOpen(false)}
+          t={t}
+        >
+          <div className="export-choices">
+            <p>
+              <b>{market || t("All market stops", "所有点位")}</b>
+              <br />
+              {from || t("Start", "最早")} → {to || t("End", "最新")}
+            </p>
+            <button
+              disabled={!rows.length && !inventory.length}
+              onClick={() => {
+                setExportOpen(false);
+                exportFile(
+                  {
+                    scope: `Market: ${market || "All stops"} | Dates: ${from || "Start"} to ${to || "End"} | Supplier quotes excluded`,
+                  },
+                  { sessions: rows, inventory, quotes: [] },
+                );
+              }}
+            >
+              <FileSpreadsheet size={20} />
+              <span>
+                <b>{t("Export selection", "导出当前筛选")}</b>
+                <small>
+                  {t(
+                    `Market sessions: ${rows.length} · Inventory records: ${inventory.length} · No supplier quotes`,
+                    `场次 ${rows.length} 条 · 库存 ${inventory.length} 条 · 不含供应商报价`,
+                  )}
+                </small>
+              </span>
+              <Download size={16} />
+            </button>
+            <button
+              onClick={() => {
+                setExportOpen(false);
+                exportFile();
+              }}
+            >
+              <Database size={20} />
+              <span>
+                <b>{t("Export entire workspace", "导出整个工作区")}</b>
+                <small>
+                  {t(
+                    "All dates and stops, including supplier quotes",
+                    "所有日期和点位，含供应商报价",
+                  )}
+                </small>
+              </span>
+              <Download size={16} />
+            </button>
+          </div>
+        </Modal>
+      )}
       {editor && (
         <Editor
           kind={editor.kind}
@@ -2224,11 +2625,13 @@ function App() {
   );
 }
 function Metric({
+  icon: Icon,
   label,
   value,
   detail,
   accent = false,
 }: {
+  icon: typeof Wallet;
   label: string;
   value: string;
   detail: string;
@@ -2236,7 +2639,10 @@ function Metric({
 }) {
   return (
     <article className={"metric " + (accent ? "metric-accent" : "")}>
-      <span>{label}</span>
+      <span>
+        <Icon aria-hidden="true" size={17} />
+        {label}
+      </span>
       <strong>{value}</strong>
       <p>{detail}</p>
     </article>

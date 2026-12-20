@@ -46,9 +46,15 @@ export type RecordFocus = Partial<
   label: [string, string];
 };
 
+export function matchesMarket(row: Pick<Session, "market">, market: string) {
+  return (
+    !market || row.market.trim().toLowerCase() === market.trim().toLowerCase()
+  );
+}
+
 export function inScope(row: Pick<Session, "date" | "market">, scope: Scope) {
   return (
-    (!scope.market || row.market === scope.market) &&
+    matchesMarket(row, scope.market) &&
     (!scope.from || row.date >= scope.from) &&
     (!scope.to || row.date <= scope.to)
   );
@@ -71,7 +77,8 @@ export function filterSessions(rows: Session[], filters: RegisterFilters) {
         (!filters.tender || row.tenders[filters.tender] > 0) &&
         (!filters.cost ||
           (row.status === "held" && row.costs[filters.cost] === null)) &&
-        (!filters.session || row.session === filters.session) &&
+        (!filters.session ||
+          row.session.toLowerCase() === filters.session.toLowerCase()) &&
         (!query ||
           [row.date, row.market, row.session, row.source_ref, row.notes]
             .join(" ")

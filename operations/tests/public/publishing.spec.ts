@@ -137,7 +137,7 @@ test("published base path loads and real records work without any API server", a
   await (await excel).saveAs("test-results/published-records.xlsx");
   await page.getByRole("button", { name: "Example", exact: true }).click();
   await page.getByRole("link", { name: "Overview", exact: true }).click();
-  await expect(page.locator(".metric-accent strong")).toHaveText("$4,599.00");
+  await expect(page.locator(".metric-accent strong")).toHaveText("$4,432.25");
   expect(apiRequests).toEqual([]);
   expect(errors).toEqual([]);
 });

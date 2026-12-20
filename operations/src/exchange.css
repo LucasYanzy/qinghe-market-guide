@@ -283,9 +283,13 @@
   font-size: 12px;
 }
 
-.preview-box td:first-child {
+.preview-box td:first-child,
+.preview-box td.preview-money {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+.preview-box td.preview-money {
+  text-align: right;
 }
 
 .preview-pages {
@@ -311,5 +315,78 @@
   .exchange-grid .text-btn,
   .preview-kinds label {
     min-height: 44px;
+  }
+}
+
+.sales-impact {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  background: white;
+  border: 1px solid var(--exchange-line);
+  border-radius: 9px;
+  color: var(--exchange-ink);
+  padding: 12px;
+  margin-block: 12px;
+}
+.sales-impact b {
+  font-size: 13px;
+}
+.sales-impact small {
+  display: block;
+  margin-top: 5px;
+  line-height: 1.5;
+  color: var(--exchange-muted);
+}
+.sales-impact strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.import-feedback .alert,
+.import-file-summary,
+.source-preview,
+.excluded-sheets,
+.mapping-progress,
+.preview-box {
+  overflow-wrap: anywhere;
+}
+.exchange-grid .preview-pages {
+  flex-wrap: wrap;
+  gap: 5px;
+}
+@media (max-width: 480px) {
+  .manual-import-fields .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .manual-import-fields .field select,
+  .manual-import-fields input[type="number"],
+  .manual-import-fields .mapping-list select {
+    min-height: 44px;
+    font-size: 16px;
+  }
+  .exchange-grid .mapping-list label {
+    padding-inline: 8px;
+    gap: 5px;
+  }
+  .exchange-grid .mapping-list small {
+    display: block;
+    margin: 4px 0;
+  }
+  .exchange-grid .import-complete {
+    padding-inline: 16px;
+  }
+  .exchange-grid .preview-pages span {
+    order: -1;
+    flex-basis: 100%;
+    text-align: center;
+  }
+  .exchange-grid .preview-box {
+    padding: 12px;
+  }
+  .exchange-grid .preview-box :is(td, th) {
+    padding: 10px 8px;
   }
 }

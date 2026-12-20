@@ -10,8 +10,17 @@ import {
 } from "./domain.ts";
 
 export function performance(rows: Session[]) {
-  return [...new Set(rows.map((s) => s.market))].sort().map((market) => {
-    const all = rows.filter((s) => s.market === market);
+  // Keep the first spelling for display and the original labels for export.
+  const markets = new Map<string, Session[]>();
+  for (const row of rows) {
+    const key = row.market.trim().toLowerCase();
+    const group = markets.get(key);
+    if (group) group.push(row);
+    else markets.set(key, [row]);
+  }
+  return [...markets.keys()].sort().map((key) => {
+    const all = markets.get(key)!;
+    const market = all[0].market;
     const held = all.filter((s) => s.status === "held");
     const cancelled = all.filter((s) => s.status === "cancelled");
     const complete = held.filter((s) => totalCosts(s) !== null);

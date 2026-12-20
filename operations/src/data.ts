@@ -11,13 +11,14 @@ import {
   quoteSchema,
   type Quote,
   type RecordKind,
+  type Tender,
   sales,
   summary,
   grouped,
   totalCosts,
 } from "../shared/domain.ts";
 import { performance } from "../shared/analytics.ts";
-import type { CellValue } from "exceljs";
+import type { Cell, CellValue } from "exceljs";
 export function today() {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/New_York",
@@ -39,6 +40,21 @@ export function exampleData(): Dataset {
     "2026-11-03",
     "2026-11-10",
   ];
+  // Uneven on purpose: an early-autumn peak, a rained-out 10-13 and a cold
+  // November, so the charts read like a real season rather than a ramp.
+  // cash, credit, snap, market_bucks, transactions, produce cost (cents)
+  const weeks = [
+    [11850, 9420, 15630, 4350, 31, 22400],
+    [13275, 12980, 17140, 5230, 36, 25900],
+    [14520, 13610, 19260, 5785, 39, 28100],
+    [12340, 10950, 17460, 4750, 33, 24600],
+    [13910, 13325, 18240, 5475, 37, 27300],
+    [8140, 7465, 12925, 3295, 24, 21800],
+    [12160, 10535, 16880, 4600, 32, 23700],
+    [12985, 12370, 16810, 5035, 35, 25200],
+    [11720, 11455, 16045, 4630, 32, 23900],
+    [9875, 8840, 14310, 3650, 27, 20500],
+  ];
   const sessions: Session[] = dates.map((date, i) => ({
     id: "example-" + i,
     date,
@@ -47,23 +63,23 @@ export function exampleData(): Dataset {
     session: "Main",
     format: "mobile",
     status: "held",
-    transactions: 24 + i * 2,
+    transactions: weeks[i][4],
     tenders: {
-      cash: 9200 + i * 760,
-      credit: 8700 + i * 640,
-      snap: 13800 + i * 870,
-      market_bucks: 3400 + i * 150,
+      cash: weeks[i][0],
+      credit: weeks[i][1],
+      snap: weeks[i][2],
+      market_bucks: weeks[i][3],
       wic: 0,
       other: 0,
     },
     costs: {
-      produce: 23000 + i * 1100,
+      produce: weeks[i][5],
       labor: 12000,
       transport: 2500,
       other: i === 9 ? null : 1200,
     },
-    source_ref: "Synthetic demonstration / not Rutgers operating results",
-    notes: "Illustrative figures for testing the interface.",
+    source_ref: "Example record",
+    notes: "Illustrative figures for trying the interface.",
   }));
   const inventory: Inventory[] = [
     {
@@ -80,7 +96,7 @@ export function exampleData(): Dataset {
       spoiled: 2,
       transferred: 8,
       closing: 4,
-      source_ref: "Synthetic demonstration",
+      source_ref: "Example record",
       notes:
         "Transferred quantity is an outbound movement; record receiving stock separately.",
     },
@@ -98,7 +114,7 @@ export function exampleData(): Dataset {
       spoiled: 0,
       transferred: 10,
       closing: 6,
-      source_ref: "Synthetic demonstration",
+      source_ref: "Example record",
       notes: "",
     },
   ];
@@ -120,7 +136,7 @@ export function exampleData(): Dataset {
         handling: 400,
         yield_pct: 92,
         lead_days: 3,
-        source_ref: "Synthetic quote, not an actual supplier offer",
+        source_ref: "Example quote",
         notes: "",
       },
       {
@@ -137,7 +153,7 @@ export function exampleData(): Dataset {
         handling: 200,
         yield_pct: 96,
         lead_days: 2,
-        source_ref: "Synthetic quote, not an actual supplier offer",
+        source_ref: "Example quote",
         notes: "",
       },
     ],
@@ -259,19 +275,29 @@ export async function readWorkbook(
     throw new Error(
       "Example workbooks cannot be imported into actual records.",
     );
-  const str = (v: CellValue, percentage = false): string => {
+  const str = (cell: Cell, percentage = false): string => {
+    // ExcelJS omits falsy cached values from cell.value, but keeps them on cell.result.
+    const input: CellValue = cell.value;
+    const formula =
+      input &&
+      typeof input === "object" &&
+      ("formula" in input || "sharedFormula" in input);
+    const v = formula ? cell.result : input;
+    if (formula && v == null)
+      throw new Error(
+        "Formula cells need saved calculated values. Recalculate and save in Excel first.",
+      );
     if (v == null) return "";
     if (v instanceof Date) return v.toISOString().slice(0, 10);
     if (typeof v === "number" && percentage)
       return `${Number((v * 100).toPrecision(15))}%`;
+    // Remove binary residue from calculated cents without accepting real fractions of a cent.
+    if (typeof v === "number" && v >= 0 && v <= 10_000_000) {
+      const cents = Math.round(v * 100);
+      if (Math.abs(v - cents / 100) <= Number.EPSILON * v * 4)
+        return String(cents / 100);
+    }
     if (typeof v === "object") {
-      if ("formula" in v || "sharedFormula" in v) {
-        if (v.result == null)
-          throw new Error(
-            "Formula cells need saved calculated values. Recalculate and save in Excel first.",
-          );
-        return str(v.result, percentage);
-      }
       if ("richText" in v) return v.richText.map((r) => r.text).join("");
       if ("text" in v) return v.text;
       if ("error" in v) throw new Error(`Spreadsheet error: ${v.error}`);
@@ -298,14 +324,21 @@ export async function readWorkbook(
       sheet.getRow(row).eachCell((cell, n) => {
         if (cell.isMerged && cell.master.address !== cell.address) return;
         try {
-          const h = str(cell.value).trim();
+          const h = str(cell).trim();
           if (h) columns.push({ n, h });
         } catch {
           // A cell must have a readable label to be mapped.
         }
       });
       const headers = columns.map((c) => c.h);
-      if (!headers.length || new Set(headers).size !== headers.length) continue;
+      if (!headers.length) continue;
+      if (new Set(headers).size !== headers.length) {
+        if (headerOverride || detectKind({ headers }))
+          throw new Error(
+            `${sheet.name} · Row ${row}: duplicate column names. Give each column a unique name.`,
+          );
+        continue;
+      }
       const candidate = { row, columns, headers };
       if (headerOverride || detectKind({ headers })) {
         heading = candidate;
@@ -327,7 +360,7 @@ export async function readWorkbook(
           const percentage = /%/.test(
             (cell.numFmt || "").replace(/"[^"]*"|\\./g, ""),
           );
-          return str(cell.value, percentage);
+          return str(cell, percentage);
         } catch (e) {
           const issue = {
             header: h,
@@ -563,7 +596,9 @@ export function prepareImport(
     const common = {
       id: get("id") || crypto.randomUUID(),
       date: get("date"),
-      source_ref: get("source_ref") || filename,
+      source_ref:
+        get("source_ref") ||
+        (sheet === filename ? filename : filename + " / " + sheet),
       notes: get("notes"),
     };
     try {
@@ -692,7 +727,7 @@ export function prepareWorkbook(
         table,
         guessMapping(table.headers, columnsFor(kind)),
         kind,
-        filename + " / " + name,
+        filename,
         false,
         name,
       );
@@ -818,11 +853,16 @@ export function exportDelimited(
 export type WorkbookOptions = {
   contents?: "report" | "records" | "template";
   scope?: string;
+  tender?: Tender | "";
 };
 export async function buildWorkbook(
   data: Dataset,
   demo: boolean,
-  { contents = "report", scope = "Entire workspace" }: WorkbookOptions = {},
+  {
+    contents = "report",
+    scope = "Entire workspace",
+    tender,
+  }: WorkbookOptions = {},
 ) {
   const template = contents === "template";
   const module = await import("exceljs");
@@ -857,6 +897,17 @@ export async function buildWorkbook(
       "Payments",
       "SNAP, Market Bucks and WIC are already included in sales. Do not add them again as grants. Transactions are purchases, not unique customers.",
     ],
+    ...(contents === "report"
+      ? [
+          [
+            "Report scope",
+            "Report sheets are snapshots of the exported records. Weekly periods start Monday. Payment mix shows each method’s share of held sales." +
+              (tender
+                ? ` Filtered by ${tender}: sales include all methods in matching sessions. See Summary for the selected method’s amount.`
+                : ""),
+          ],
+        ]
+      : []),
     [
       "Contribution",
       "Complete-cost held sessions only: sales less produce, labor, transport, other. Unknown-cost sessions excluded from BOTH cohort sales and costs. Cancelled costs sum recorded amounts. The complete-cost count shows how many cancelled sessions have all four costs.",
@@ -968,6 +1019,15 @@ export async function buildWorkbook(
           "Sales / distinct held dates",
         ],
         ["assistance_share", st.share, "SNAP + Market Bucks + WIC / sales"],
+        ...(tender
+          ? [
+              [
+                `selected_${tender}_usd`,
+                st.payments[tender] / 100,
+                "Selected payment method only, across matching held sessions",
+              ],
+            ]
+          : []),
         [
           "complete_cost_sessions",
           complete.length,
@@ -1007,6 +1067,7 @@ export async function buildWorkbook(
     });
     for (const [name, period] of [
       ["Daily sales", "day"],
+      ["Weekly sales", "week"],
       ["Monthly sales", "month"],
     ] as const)
       add(
@@ -1018,6 +1079,15 @@ export async function buildWorkbook(
           ...tenderKeys.map((k) => r[k]),
         ]),
       );
+    add(
+      "Payment mix",
+      ["payment_method", "amount_usd", "sales_share"],
+      tenderKeys.map((k) => [
+        k,
+        st.payments[k] / 100,
+        st.total ? st.payments[k] / st.total : null,
+      ]),
+    );
     add(
       "Market performance",
       [
