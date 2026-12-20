@@ -1,6 +1,6 @@
 # Track the maintained Alpine variant for Node 24 across both stages.
 # Retired Alpine tags can stop receiving Node security releases.
-FROM node:24-alpine AS base
+FROM node:25-alpine AS base
 
 FROM base AS build
 WORKDIR /app
