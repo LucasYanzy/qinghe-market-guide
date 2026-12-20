@@ -215,6 +215,9 @@ export function mergeRecords(current: Dataset, incoming: Dataset) {
 }
 export function summary(rows: Session[]) {
   const held = rows.filter((s) => s.status === "held");
+  const payments = Object.fromEntries(
+    tenderKeys.map((k) => [k, held.reduce((n, s) => n + s.tenders[k], 0)]),
+  ) as Record<Tender, number>;
   const total = held.reduce((n, s) => n + sales(s), 0);
   const supported = held.reduce((n, s) => n + assistance(s), 0);
   const best = [...held].sort(
@@ -228,6 +231,7 @@ export function summary(rows: Session[]) {
   )[0];
   return {
     held,
+    payments,
     total,
     supported,
     share: total ? supported / total : null,

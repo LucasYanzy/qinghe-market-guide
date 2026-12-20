@@ -15,6 +15,7 @@ import {
   datasetSchema,
   mergeRecords,
   sales,
+  summary,
 } from "../shared/domain.ts";
 import {
   createBackupFiles,
@@ -61,7 +62,7 @@ export function Exchange({
   exportFile: (options?: WorkbookOptions) => void;
   mutate: WriteRecords;
   setError: (s: string) => void;
-  onOpenRecords: (kind: RecordKind) => void;
+  onOpenRecords: (kind: RecordKind | "overview") => void;
 }) {
   const [tables, setTables] = useState<Record<string, RawTable>>({}),
     [sheet, setSheet] = useState(""),
@@ -99,10 +100,14 @@ export function Exchange({
       feedback.current?.focus({ preventScroll: true });
     }
   }, [pendingPreview, error, imported]);
-  const table = headerOverrides[sheet] ?? tables[sheet],
+  const activeTables = { ...tables, ...headerOverrides };
+  const exportLocked = busy || (mode === "actual" && !connected);
+  const table = Object.hasOwn(activeTables, sheet)
+      ? activeTables[sheet]
+      : undefined,
     columns = columnsFor(kind);
   const isExcel = file.toLowerCase().endsWith(".xlsx");
-  const worksheets = Object.entries(tables).map(([name, source]) => ({
+  const worksheets = Object.entries(activeTables).map(([name, source]) => ({
     name,
     count: source.rows.length,
     headerRow: source.headerRow,
@@ -161,13 +166,11 @@ export function Exchange({
   }
   function choose(
     s: string,
-    k: RecordKind = detectKind(headerOverrides[s] ?? tables[s]) ?? kind,
+    k: RecordKind = detectKind(activeTables[s]) ?? kind,
   ) {
     setSheet(s);
     setKind(k);
-    setMapping(
-      guessMapping((headerOverrides[s] ?? tables[s]).headers, columnsFor(k)),
-    );
+    setMapping(guessMapping(activeTables[s].headers, columnsFor(k)));
     setZero(false);
     resetPreview();
   }
@@ -192,7 +195,9 @@ export function Exchange({
       });
       const updated = result[sheet];
       setHeaderOverrides((previous) => ({ ...previous, [sheet]: updated }));
-      setMapping(guessMapping(updated.headers, columnsFor(kind)));
+      const detected = detectKind(updated) ?? kind;
+      setKind(detected);
+      setMapping(guessMapping(updated.headers, columnsFor(detected)));
       setZero(false);
     } catch (e) {
       fail(e);
@@ -279,10 +284,11 @@ export function Exchange({
     }
   }
   function validate(all = false) {
+    if (reading || !table) return;
     resetPreview();
     try {
       if (all) {
-        const r = prepareWorkbook(tables, file);
+        const r = prepareWorkbook(activeTables, file);
         review(
           r.data,
           t("Sheets: ", "工作表：") +
@@ -322,6 +328,34 @@ export function Exchange({
     }
   }, [pendingPreview, state]);
   const preview = validation?.ok ? validation.preview : null;
+  const additions = preview?.additions ?? imported;
+  const impact = useMemo(() => {
+    if (!additions?.sessions.length) return null;
+    const { held, total, days } = summary(additions.sessions);
+    return {
+      sales: new Intl.NumberFormat("en-US", {
+        style: "currency",
+        currency: "USD",
+      }).format(total / 100),
+      held: held.length,
+      days,
+      cancelled: additions.sessions.length - held.length,
+    };
+  }, [additions]);
+  const salesImpact = impact && (
+    <div className="sales-impact">
+      <div>
+        <b>{t("Sales from new sessions", "新增场次销售额")}</b>
+        <small>
+          {t(
+            `${impact.held} held · ${impact.days} market ${impact.days === 1 ? "day" : "days"} · ${impact.cancelled} cancelled`,
+            `已开市 ${impact.held} 场 · ${impact.days} 个开市日 · 取消 ${impact.cancelled} 场`,
+          )}
+        </small>
+      </div>
+      <strong>{impact.sales}</strong>
+    </div>
+  );
   const previewKind =
     selectedPreviewKind ??
     recordKinds.find((kind) => preview?.additions[kind].length) ??
@@ -411,7 +445,7 @@ export function Exchange({
                           : `${worksheets.length} readable worksheets`,
                         `${worksheets.length} 张可读取的工作表`,
                       )
-                    : `${table.rows.length} ${t("rows", "行")}`}
+                    : `${worksheets[0].count} ${t("rows", "行")}`}
                 </small>
               )}
             </span>
@@ -486,12 +520,18 @@ export function Exchange({
                 )}
                 <button
                   className="btn primary"
-                  disabled={busy}
+                  disabled={busy || reading}
                   onClick={() => validate(true)}
                 >
                   {t("Validate all record sheets", "校验所有记录表")}
                   <ArrowRight size={16} />
                 </button>
+                <p className="form-help">
+                  {t(
+                    "Batch validation uses the selected header rows and automatic column matching. Use the single-sheet preview for custom mappings.",
+                    "整批校验使用已选表头，自动匹配列名。手动映射列名时，请用单表校验并预览。",
+                  )}
+                </p>
               </section>
             )}
             <details className="manual-import" open={!batchSheets.length}>
@@ -510,7 +550,9 @@ export function Exchange({
                       onChange={(e) => choose(e.target.value)}
                     >
                       {Object.keys(tables).map((s) => (
-                        <option key={s}>{s}</option>
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
                       ))}
                     </select>
                   </label>
@@ -653,6 +695,7 @@ export function Exchange({
                         {table.headers.map((h) => (
                           <option
                             key={h}
+                            value={h}
                             disabled={Object.entries(mapping).some(
                               ([key, value]) => key !== c && value === h,
                             )}
@@ -708,7 +751,17 @@ export function Exchange({
                 <CheckCircle2 size={18} />
                 {t("Records saved. What next?", "记录已保存，接着做什么？")}
               </h3>
+              {salesImpact}
               <div className="button-row">
+                {!!imported.sessions.length && (
+                  <button
+                    className="btn primary"
+                    onClick={() => onOpenRecords("overview")}
+                  >
+                    {t("View updated overview", "查看更新后的概览")}
+                    <ArrowRight size={14} />
+                  </button>
+                )}
                 {!!imported.sessions.length && (
                   <button
                     className="btn secondary"
@@ -806,7 +859,8 @@ export function Exchange({
                 {t("Ready to review", "待核对导入")}
               </h3>
               <p>
-                {file} · {preview.scope}
+                {file}
+                {preview.scope !== file && " · " + preview.scope}
               </p>
               <div className="import-totals">
                 <b>
@@ -816,6 +870,7 @@ export function Exchange({
                   {preview.skipped} {t("duplicates to skip", "条相同记录跳过")}
                 </span>
               </div>
+              {salesImpact}
               {saveError && (
                 <div className="alert error" role="alert">
                   {saveError}
@@ -882,7 +937,11 @@ export function Exchange({
                                       ? r.supplier
                                       : `${r.market} / ${r.session}`}
                                   </td>
-                                  <td>
+                                  <td
+                                    className={
+                                      "tenders" in r ? "preview-money" : ""
+                                    }
+                                  >
                                     {"tenders" in r
                                       ? "$" + (sales(r) / 100).toFixed(2)
                                       : r.product + " / " + r.unit}
@@ -996,7 +1055,7 @@ export function Exchange({
               </select>
             </label>
             <button
-              disabled={busy}
+              disabled={exportLocked}
               onClick={() => exportFile({ contents: workbookContents })}
             >
               <span className="file-icon">
@@ -1007,8 +1066,8 @@ export function Exchange({
                 <small>
                   {workbookContents === "report"
                     ? t(
-                        "Summary, daily / monthly, market performance + all records",
-                        "汇总、日月趋势、点位表现与全部记录",
+                        "Summary, daily / weekly / monthly sales, payment mix, market performance and all records",
+                        "汇总、日周月销售、支付构成、点位表现与全部记录",
                       )
                     : t(
                         "Market days, inventory, supplier quotes and field definitions",
@@ -1018,7 +1077,7 @@ export function Exchange({
               </span>
               <Download size={18} />
             </button>
-            <button disabled={busy} onClick={exportBackup}>
+            <button disabled={exportLocked} onClick={exportBackup}>
               <span className="file-icon">
                 <Database size={20} />
               </span>
@@ -1110,7 +1169,7 @@ export function Exchange({
                 <button
                   key={ext}
                   className="btn secondary"
-                  disabled={busy}
+                  disabled={exportLocked}
                   onClick={() =>
                     exportDelimited(state, outKind, mode === "demo", ext)
                   }
@@ -1138,8 +1197,8 @@ export function Exchange({
           </p>
           <p>
             {t(
-              "For supplier comparisons, handling is per pack and delivery is per order. Procurement assumptions have their own save / restore file in Scenario lab.",
-              "供应商报价的处理费按包计算，配送费按订单计算。采购假设可在情景测算单独保存与恢复。",
+              "Handling is charged per pack and delivery per order. Save or restore purchasing assumptions in Procurement.",
+              "供应商报价的处理费按包计算，配送费按订单计算。在「采购与供应商」中可以单独保存和恢复采购假设。",
             )}
           </p>
         </section>

@@ -395,3 +395,72 @@ test("visual workflows remain usable on small screens and in Chinese", async ({
   });
   expect(errors).toEqual([]);
 });
+
+test("overview workbook respects market and date limits and still offers a full backup", async ({
+  page,
+}) => {
+  await demo(page);
+  await page.getByLabel("Market", { exact: true }).selectOption("Campus");
+  await page.getByLabel("From date").fill("2026-12-31");
+  await page.getByLabel("To date").fill("2026-12-31");
+  const open = page.getByRole("button", {
+    name: "Export workbook",
+    exact: true,
+  });
+  const ExcelJS = (await import("exceljs")).default;
+  for (const filtered of [true, false]) {
+    await open.click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("Campus");
+    const download = page.waitForEvent("download");
+    await dialog
+      .getByRole("button", {
+        name: filtered ? /Export selection/ : /Export entire workspace/,
+      })
+      .click();
+    const file = await download;
+    expect(file.suggestedFilename().includes("filtered-")).toBe(filtered);
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.readFile((await file.path())!);
+    expect(book.getWorksheet("Read me")?.getCell("B2").value).toBe(
+      filtered
+        ? "Market: Campus | Dates: 2026-12-31 to 2026-12-31 | Supplier quotes excluded"
+        : "Entire workspace",
+    );
+    expect(book.getWorksheet("Market days")?.rowCount).toBe(filtered ? 4 : 8);
+    expect(book.getWorksheet("Inventory")?.rowCount).toBe(
+      fixture().inventory.length + 1,
+    );
+    expect(book.getWorksheet("Supplier quotes")?.rowCount).toBe(
+      filtered ? 1 : fixture().quotes.length + 1,
+    );
+  }
+  await page.getByLabel("To date").fill("2026-12-30");
+  await expect(open).toBeDisabled();
+  await expect(page.getByRole("alert")).toHaveCount(1);
+  await page
+    .getByRole("link", { name: "Import & export", exact: true })
+    .click();
+  await expect(page.getByLabel("Import file", { exact: true })).toBeAttached();
+});
+
+test("payment legend switches units, keeps the selection and opens the matching sessions", async ({
+  page,
+}) => {
+  await demo(page);
+  await page.getByLabel("Market", { exact: true }).selectOption("Campus");
+  await page.getByRole("button", { name: "Latest month" }).click();
+  const cash = page.getByRole("button", {
+    name: "View Cash records",
+    exact: true,
+  });
+  await expect(cash).toContainText("92.9%");
+  await page.getByRole("button", { name: "Payment amounts" }).click();
+  await expect(cash).toContainText("$65.00");
+  await cash.click();
+  await expect(page.locator(".records-card tbody tr")).toHaveCount(2);
+  await page.goBack();
+  await expect(cash).toContainText("$65.00");
+  await page.getByRole("button", { name: "Payment percentages" }).click();
+  await expect(cash).toContainText("92.9%");
+});

@@ -42,12 +42,14 @@ export function Insights({
   const sites = performance(rows),
     held = rows.filter((s) => s.status === "held"),
     complete = held.filter((s) => totalCosts(s) !== null);
-  const chart = sites.map((s) => ({
-    ...s,
-    cohortSales: s.complete ? s.cohortSales / 100 : null,
-    cohortCosts: s.complete ? s.cohortCosts / 100 : null,
-    contribution: s.contribution == null ? null : s.contribution / 100,
-  }));
+  const chart = sites
+    .filter((s) => s.complete > 0)
+    .map((s) => ({
+      ...s,
+      cohortSales: s.complete ? s.cohortSales / 100 : null,
+      cohortCosts: s.complete ? s.cohortCosts / 100 : null,
+      contribution: s.contribution == null ? null : s.contribution / 100,
+    }));
   const costLabels = {
     produce: t("Produce consumed", "商品耗用"),
     labor: t("Labor", "人工"),
@@ -125,60 +127,81 @@ export function Insights({
             )}
           </p>
         </div>
-        <div role="group" aria-label="Complete-cost market comparison">
+        {chart.length ? (
+          <div
+            role="group"
+            aria-label={t(
+              "Complete-cost market comparison",
+              "成本完整场次的点位对比",
+            )}
+          >
+            <p className="chart-hint">
+              {t(
+                "Select a bar to review the same complete-cost sessions.",
+                "点击柱条，查看这组成本完整的场次。",
+              )}
+            </p>
+            <ResponsiveContainer width="100%" height={265}>
+              <BarChart
+                data={chart}
+                margin={{ left: 4, right: 10, bottom: 10 }}
+              >
+                <CartesianGrid vertical={false} stroke="#e9ece6" />
+                <XAxis
+                  dataKey="market"
+                  tickFormatter={(v) =>
+                    v.length > 17 ? v.slice(0, 17) + "…" : v
+                  }
+                  tick={{ fontSize: 11 }}
+                />
+                <YAxis tickFormatter={(v) => "$" + v} width={65} />
+                <Tooltip formatter={(v: any) => "$" + Number(v).toFixed(2)} />
+                <Legend />
+                <ReferenceLine y={0} stroke="#888" />
+                <Bar
+                  isAnimationActive={false}
+                  dataKey="cohortSales"
+                  name={t("Cohort sales", "完整成本组销售")}
+                  fill={palette[0]}
+                  cursor="pointer"
+                  onClick={(entry) => {
+                    if (entry.payload?.market)
+                      reviewCohort(entry.payload.market);
+                  }}
+                />
+                <Bar
+                  isAnimationActive={false}
+                  dataKey="cohortCosts"
+                  name={t("Cohort costs", "完整成本组成本")}
+                  fill={palette[1]}
+                  cursor="pointer"
+                  onClick={(entry) => {
+                    if (entry.payload?.market)
+                      reviewCohort(entry.payload.market);
+                  }}
+                />
+                <Bar
+                  isAnimationActive={false}
+                  dataKey="contribution"
+                  name={t("Contribution", "场次贡献")}
+                  fill={palette[2]}
+                  cursor="pointer"
+                  onClick={(entry) => {
+                    if (entry.payload?.market)
+                      reviewCohort(entry.payload.market);
+                  }}
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
           <p className="chart-hint">
             {t(
-              "Select a bar to review the same complete-cost sessions.",
-              "点击柱条，查看这组成本完整的场次。",
+              "The comparison chart needs at least one held session with all four costs recorded.",
+              "至少需要一个已开市场次填齐四类成本，才能显示点位对比图。",
             )}
           </p>
-          <ResponsiveContainer width="100%" height={265}>
-            <BarChart data={chart} margin={{ left: 4, right: 10, bottom: 10 }}>
-              <CartesianGrid vertical={false} stroke="#e9ece6" />
-              <XAxis
-                dataKey="market"
-                tickFormatter={(v) =>
-                  v.length > 17 ? v.slice(0, 17) + "…" : v
-                }
-                tick={{ fontSize: 11 }}
-              />
-              <YAxis tickFormatter={(v) => "$" + v} width={65} />
-              <Tooltip formatter={(v: any) => "$" + Number(v).toFixed(2)} />
-              <Legend />
-              <ReferenceLine y={0} stroke="#888" />
-              <Bar
-                isAnimationActive={false}
-                dataKey="cohortSales"
-                name={t("Cohort sales", "完整成本组销售")}
-                fill={palette[0]}
-                cursor="pointer"
-                onClick={(entry) => {
-                  if (entry.payload?.market) reviewCohort(entry.payload.market);
-                }}
-              />
-              <Bar
-                isAnimationActive={false}
-                dataKey="cohortCosts"
-                name={t("Cohort costs", "完整成本组成本")}
-                fill={palette[1]}
-                cursor="pointer"
-                onClick={(entry) => {
-                  if (entry.payload?.market) reviewCohort(entry.payload.market);
-                }}
-              />
-              <Bar
-                isAnimationActive={false}
-                dataKey="contribution"
-                name={t("Contribution", "场次贡献")}
-                fill={palette[2]}
-                cursor="pointer"
-                onClick={(entry) => {
-                  if (entry.payload?.market) reviewCohort(entry.payload.market);
-                }}
-              />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+        )}
       </div>
       <div className="table-scroll">
         <table>
@@ -208,11 +231,16 @@ export function Insights({
                     onClick={() =>
                       onReview({
                         market: s.market,
-                        status: "held",
-                        label: [
-                          s.market + " · held sessions",
-                          s.market + " · 已开市场次",
-                        ],
+                        status: s.sessions ? "held" : "cancelled",
+                        label: s.sessions
+                          ? [
+                              s.market + " · held sessions",
+                              s.market + " · 已开市场次",
+                            ]
+                          : [
+                              s.market + " · cancelled sessions",
+                              s.market + " · 已取消场次",
+                            ],
                       })
                     }
                   >
@@ -220,7 +248,14 @@ export function Insights({
                     <ArrowUpRight size={13} />
                   </button>
                 </td>
-                <td>{s.sessions}</td>
+                <td>
+                  {s.sessions}
+                  {s.cancelled > 0 && (
+                    <small className="cancelled-count">
+                      {s.cancelled} {t("cancelled", "场已取消")}
+                    </small>
+                  )}
+                </td>
                 <td>{usd(s.sales)}</td>
                 <td>
                   <button
@@ -255,6 +290,11 @@ export function Insights({
     </section>
   );
 }
+const stockAmount = (value: number) =>
+  Number(value.toPrecision(15)).toLocaleString("en-US", {
+    maximumFractionDigits: 10,
+  });
+
 export function InventoryVisuals({
   rows,
   t,
@@ -331,7 +371,7 @@ export function InventoryVisuals({
           </p>
         </div>
         <select
-          aria-label="Inventory chart record"
+          aria-label={t("Inventory chart record", "库存图表记录")}
           value={r.id}
           onChange={(e) => onSelect(e.target.value)}
         >
@@ -363,7 +403,7 @@ export function InventoryVisuals({
         <div>
           <div className="quality-head">
             <strong>
-              {available.toLocaleString()} {r.unit}
+              {stockAmount(available)} {r.unit}
             </strong>
             <span>
               {r.product} · {t("opening + received", "期初 + 入库")}
@@ -377,7 +417,7 @@ export function InventoryVisuals({
                   {f.name}
                 </span>
                 <b>
-                  {f.value} {r.unit}{" "}
+                  {stockAmount(f.value)} {r.unit}{" "}
                   {available
                     ? "(" + ((f.value / available) * 100).toFixed(1) + "%)"
                     : ""}
@@ -386,7 +426,10 @@ export function InventoryVisuals({
             ))}
           </ul>
         </div>
-        <div role="img" aria-label="Inventory disposition chart">
+        <div
+          role="img"
+          aria-label={t("Inventory disposition chart", "库存去向图")}
+        >
           {!available && (
             <p className="chart-hint">
               {t(
@@ -412,9 +455,7 @@ export function InventoryVisuals({
                   ))}
               </Pie>
               <Tooltip
-                formatter={(v: any) =>
-                  Number(v).toLocaleString() + " " + r.unit
-                }
+                formatter={(v: any) => stockAmount(Number(v)) + " " + r.unit}
               />
             </PieChart>
           </ResponsiveContainer>
@@ -445,15 +486,15 @@ export function InventoryVisuals({
               </tr>
             </thead>
             <tbody>
-              {[...groups.values()].map((g) => (
-                <tr key={g.name + g.unit}>
+              {[...groups.entries()].map(([key, g]) => (
+                <tr key={key}>
                   <td>
                     {g.name} / {g.unit}
                   </td>
-                  <td>{g.sold}</td>
-                  <td>{g.donated}</td>
-                  <td>{g.spoiled}</td>
-                  <td>{g.transferred}</td>
+                  <td>{stockAmount(g.sold)}</td>
+                  <td>{stockAmount(g.donated)}</td>
+                  <td>{stockAmount(g.spoiled)}</td>
+                  <td>{stockAmount(g.transferred)}</td>
                 </tr>
               ))}
             </tbody>
